@@ -1,0 +1,11 @@
+# Rust / Tauri build outputs
+src-tauri/target/
+dist/
+
+# Local knowledge graph & caches
+graphify-out/
+
+# User secrets, vaults & runtime logs
+*.vault
+*.log
+settings.json

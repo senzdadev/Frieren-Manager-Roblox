@@ -1,0 +1,12 @@
+target/
+dist/
+node_modules/
+graphify-out/
+gen/
+*.md
+src/assets/
+*.png
+*.jpg
+*.ico
+*.lock
+

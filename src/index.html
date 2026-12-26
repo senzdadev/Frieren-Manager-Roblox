@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="aureole-twilight" data-motion="liquid-slide">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Frieren Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Cinzel:wght@600;700&family=Fira+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles/themes.css" />
+  <link rel="stylesheet" href="styles/motion.css" />
+  <link rel="stylesheet" href="styles/components.css" />
+</head>
+<body>
+  <!-- Dynamic Frieren Wallpaper Backdrop Layer -->
+  <div class="backdrop-layer" aria-hidden="true">
+    <img id="backdrop-img" class="backdrop-img" src="assets/frieren-meadow.jpg" alt="" />
+    <div class="backdrop-dim"></div>
+    <div class="backdrop-vignette"></div>
+  </div>
+
+  <!-- 60fps Blue Moon Weed & Mana Particle Canvas -->
+  <canvas id="mana-canvas" aria-hidden="true"></canvas>
+
+  <!-- Main Desktop Application Shell -->
+  <div class="app-shell">
+    <!-- Custom Frameless Titlebar -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <div class="brand-emblem" id="brand-emblem">
+          <img src="assets/frieren-emblem.png" alt="Frieren Manager" id="brand-emblem-img" />
+        </div>
+        <div class="brand-text" data-tauri-drag-region>
+          <span class="brand-title">Frieren Manager</span>
+          <span class="brand-sub">Aureole Multi-Instance</span>
+        </div>
+      </div>
+
+      <!-- Centered Floating 7-Tab Liquid Pill Navigation -->
+      <nav class="nav-pill-bar" id="nav-pill-bar" role="tablist" aria-label="Primary Navigation">
+        <div id="nav-liquid-pill" aria-hidden="true"></div>
+        <button type="button" class="nav-tab-btn active" role="tab" aria-selected="true" data-tab="accounts" data-tooltip="Tài khoản"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="groups" data-tooltip="Nhóm"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="charts" data-tooltip="Game hot"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="mixer" data-tooltip="Mixer"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="tracking" data-tooltip="Theo dõi"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="settings" data-tooltip="Cài đặt"></button>
+        <button type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="logs" data-tooltip="Nhật ký"></button>
+      </nav>
+
+      <!-- Right Status Badges & Window Controls -->
+      <div class="titlebar-right">
+        <span class="status-chip demo hidden" id="demo-mode-chip"></span>
+        <span class="status-chip ready" id="helper-status-chip">
+          <span class="status-dot live"></span>
+          <span id="helper-status-label">Mutex sẵn sàng</span>
+        </span>
+        <button type="button" class="win-btn" id="btn-help" aria-label="Hướng dẫn"></button>
+        <div class="win-controls">
+          <button type="button" class="win-btn" id="btn-win-min" aria-label="Thu nhỏ"></button>
+          <button type="button" class="win-btn" id="btn-win-max" aria-label="Phóng to"></button>
+          <button type="button" class="win-btn close" id="btn-win-close" aria-label="Đóng"></button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 7-Tab Directional 3D Viewport Stage -->
+    <main class="tab-stage" id="tab-stage">
+      <section class="tab-panel active" id="panel-accounts" role="tabpanel" aria-label="Tài khoản"></section>
+      <section class="tab-panel" id="panel-groups" role="tabpanel" aria-label="Nhóm"></section>
+      <section class="tab-panel" id="panel-charts" role="tabpanel" aria-label="Game hot"></section>
+      <section class="tab-panel" id="panel-mixer" role="tabpanel" aria-label="Mixer"></section>
+      <section class="tab-panel" id="panel-tracking" role="tabpanel" aria-label="Theo dõi"></section>
+      <section class="tab-panel" id="panel-settings" role="tabpanel" aria-label="Cài đặt"></section>
+      <section class="tab-panel" id="panel-logs" role="tabpanel" aria-label="Nhật ký"></section>
+    </main>
+  </div>
+
+  <!-- Vault Password Lock Screen Overlay -->
+  <div class="lock-overlay hidden" id="vault-lock-overlay" role="dialog" aria-modal="true" aria-label="Vault Lock">
+    <div class="glass-card lock-card">
+      <div class="arcane-watermark" id="lock-arcane-ring"></div>
+      <div class="brand-emblem" style="width:62px;height:62px;">
+        <img src="assets/frieren-emblem.png" alt="Frieren Emblem" />
+      </div>
+      <h2 id="lock-title">Kho tài khoản đang khóa</h2>
+      <p id="lock-subtitle">Nhập mật khẩu ứng dụng để giải mã kho cookie AES-256-GCM.</p>
+      <form id="vault-unlock-form" style="width:100%;display:flex;flex-direction:column;gap:10px;margin-top:6px;">
+        <input type="password" id="vault-password-input" class="input" autocomplete="current-password" placeholder="Nhập mật khẩu..." />
+        <div class="lock-error" id="vault-lock-error"></div>
+        <button type="submit" class="btn btn-primary" id="vault-unlock-btn" style="width:100%;"></button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Overlay Hosts -->
+  <div id="drawer-host"></div>
+  <div id="modal-host"></div>
+  <div id="popover-host"></div>
+  <div id="context-menu-host"></div>
+  <div id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

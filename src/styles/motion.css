@@ -1,0 +1,637 @@
+/* ==========================================================================
+   Frieren Manager — LiquidBounce Nextgen Motion Engine CSS
+   Elastic Liquid Pill, 4 Directional Tab Modes, Spotlight, HUD Toasts
+   ========================================================================== */
+
+/* ---------- 1. Dynamic Frieren Backdrop & Subtle Ken Burns ---------- */
+.backdrop-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--bg-base);
+}
+
+.backdrop-img {
+  position: absolute;
+  inset: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  object-fit: cover;
+  object-position: center 22%;
+  filter: blur(var(--backdrop-blur)) saturate(1.12);
+  transform: scale(1.04);
+  opacity: 0.92;
+  transition: opacity 420ms var(--ease-liquid), filter 260ms ease;
+  animation: frierenKenBurns 36s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.backdrop-img.swapping {
+  opacity: 0.22;
+}
+
+.backdrop-dim {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-backdrop-tint);
+  transition: background 240ms ease;
+}
+
+.backdrop-vignette {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-vignette);
+}
+
+#mana-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  transition: opacity 320ms ease;
+}
+
+body.no-particles #mana-canvas {
+  opacity: 0;
+}
+
+@keyframes frierenKenBurns {
+  0% {
+    transform: scale(1.03) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-10px, -6px, 0);
+  }
+  100% {
+    transform: scale(1.05) translate3d(8px, 4px, 0);
+  }
+}
+
+/* ---------- 2. LiquidBounce Elastic Morphing Tab Pill ---------- */
+#nav-liquid-pill {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: calc(100% - 8px);
+  border-radius: var(--radius-pill);
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  box-shadow: var(--pill-shadow);
+  pointer-events: none;
+  z-index: 0;
+  transform: translate3d(var(--pill-x, 4px), 0, 0) scaleX(var(--pill-stretch, 1));
+  width: var(--pill-w, 40px);
+  transform-origin: center center;
+  transition:
+    transform calc(340ms * var(--motion-scale)) var(--ease-spring),
+    width calc(320ms * var(--motion-scale)) var(--ease-spring),
+    box-shadow calc(280ms * var(--motion-scale)) ease;
+  will-change: transform, width;
+}
+
+#nav-liquid-pill::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.35), transparent 65%);
+  opacity: 0.7;
+}
+
+#nav-liquid-pill.liquid-transit {
+  box-shadow:
+    0 0 28px var(--accent-glow),
+    0 0 12px var(--gold-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+/* Sub-tab sliding pill (Settings & Charts) */
+.subtab-pill {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: calc(100% - 8px);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 0 14px var(--accent-glow);
+  pointer-events: none;
+  z-index: 0;
+  transform: translate3d(var(--sub-x, 4px), 0, 0);
+  width: var(--sub-w, 80px);
+  transition:
+    transform calc(300ms * var(--motion-scale)) var(--ease-spring),
+    width calc(280ms * var(--motion-scale)) var(--ease-spring);
+}
+
+/* ---------- 3. Directional 3D-Depth Tab Transitions (4 Modes) ---------- */
+.tab-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  perspective: 1200px;
+}
+
+.tab-panel {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 26px 32px;
+  display: none;
+  will-change: transform, opacity, filter;
+}
+
+.tab-panel.active {
+  display: block;
+}
+
+.tab-panel.animating {
+  display: block;
+  pointer-events: none;
+}
+
+/* Mode A: liquid-slide (default) */
+[data-motion="liquid-slide"] .tab-panel.exit-to-left {
+  animation: lbSlideExitLeft calc(160ms * var(--motion-scale)) var(--ease-out-fast) forwards;
+}
+[data-motion="liquid-slide"] .tab-panel.exit-to-right {
+  animation: lbSlideExitRight calc(160ms * var(--motion-scale)) var(--ease-out-fast) forwards;
+}
+[data-motion="liquid-slide"] .tab-panel.enter-from-right {
+  animation: lbSlideEnterFromRight calc(340ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+[data-motion="liquid-slide"] .tab-panel.enter-from-left {
+  animation: lbSlideEnterFromLeft calc(340ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+
+@keyframes lbSlideExitLeft {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
+  to { opacity: 0; transform: translate3d(-28px, 0, 0) scale(0.985); filter: blur(4px); }
+}
+@keyframes lbSlideExitRight {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
+  to { opacity: 0; transform: translate3d(28px, 0, 0) scale(0.985); filter: blur(4px); }
+}
+@keyframes lbSlideEnterFromRight {
+  from { opacity: 0; transform: translate3d(38px, 0, 0) scale(0.992); filter: blur(3px); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
+}
+@keyframes lbSlideEnterFromLeft {
+  from { opacity: 0; transform: translate3d(-38px, 0, 0) scale(0.992); filter: blur(3px); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
+}
+
+/* Mode B: zoltraak-zoom */
+[data-motion="zoltraak-zoom"] .tab-panel.exit-to-left,
+[data-motion="zoltraak-zoom"] .tab-panel.exit-to-right {
+  animation: zoltraakExit calc(170ms * var(--motion-scale)) ease-out forwards;
+}
+[data-motion="zoltraak-zoom"] .tab-panel.enter-from-right,
+[data-motion="zoltraak-zoom"] .tab-panel.enter-from-left {
+  animation: zoltraakEnter calc(340ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+
+@keyframes zoltraakExit {
+  from { opacity: 1; transform: scale(1); filter: blur(0px); }
+  to { opacity: 0; transform: scale(1.03); filter: blur(6px); }
+}
+@keyframes zoltraakEnter {
+  from { opacity: 0; transform: scale(0.95); filter: blur(4px); }
+  to { opacity: 1; transform: scale(1); filter: blur(0px); }
+}
+
+.zoltraak-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zoltraak-flash::before {
+  content: '';
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 42px var(--accent-glow), inset 0 0 28px var(--gold-glow);
+  animation: zoltraakRingPulse calc(440ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+
+@keyframes zoltraakRingPulse {
+  0% { transform: scale(0.35); opacity: 0.85; }
+  100% { transform: scale(2.8); opacity: 0; }
+}
+
+/* Mode C: grimoire-morph */
+[data-motion="grimoire-morph"] .tab-panel.exit-to-left,
+[data-motion="grimoire-morph"] .tab-panel.exit-to-right {
+  animation: grimoireExit calc(170ms * var(--motion-scale)) ease-out forwards;
+}
+[data-motion="grimoire-morph"] .tab-panel.enter-from-right,
+[data-motion="grimoire-morph"] .tab-panel.enter-from-left {
+  animation: grimoireEnter calc(340ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+
+@keyframes grimoireExit {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(0, -12px, 0); }
+}
+@keyframes grimoireEnter {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* Staggered Card Cascade (28ms step, capped at 280ms) */
+.stagger-animate .stagger-item {
+  opacity: 0;
+  animation: lbCardCascade calc(320ms * var(--motion-scale)) var(--ease-liquid) forwards;
+  animation-delay: calc(var(--stagger-delay, 0ms) * var(--motion-scale));
+}
+
+@keyframes lbCardCascade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ---------- 4. LiquidBounce ClickGUI Cursor Spotlight ---------- */
+.glass-card {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color 180ms ease,
+    background 180ms ease,
+    box-shadow 220ms ease;
+}
+
+.glass-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    320px circle at var(--mx, -400px) var(--my, -400px),
+    var(--spotlight-color),
+    transparent 68%
+  );
+  transition: opacity 220ms ease;
+  z-index: 0;
+}
+
+.glass-card::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    220px circle at var(--mx, -400px) var(--my, -400px),
+    var(--spotlight-border),
+    transparent 65%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  transition: opacity 220ms ease;
+  z-index: 0;
+}
+
+.glass-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.glass-card:hover::before,
+.glass-card:hover::after {
+  opacity: 1;
+}
+
+.glass-card:hover {
+  border-color: var(--glass-border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+body.no-spotlight .glass-card::before,
+body.no-spotlight .glass-card::after {
+  display: none;
+}
+
+/* ---------- 5. Spring Toggle Switch ---------- */
+.lb-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.lb-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.lb-switch-track {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--glass-input);
+  border: 1px solid var(--glass-border-strong);
+  transition: background 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+  position: relative;
+}
+
+.lb-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+  transition:
+    transform calc(260ms * var(--motion-scale)) var(--ease-spring),
+    background 200ms ease,
+    width 180ms ease;
+}
+
+.lb-switch input:checked + .lb-switch-track {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 14px var(--accent-glow);
+}
+
+.lb-switch input:checked + .lb-switch-track .lb-switch-thumb {
+  transform: translate3d(20px, 0, 0);
+  background: var(--accent);
+}
+
+.lb-switch:active .lb-switch-thumb {
+  width: 21px;
+}
+
+.lb-switch input:focus-visible + .lb-switch-track {
+  box-shadow: var(--ring-focus);
+}
+
+/* ---------- 6. Glowing Range Slider ---------- */
+.lb-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--fill, 50%),
+    var(--glass-input) var(--fill, 50%),
+    var(--glass-input) 100%
+  );
+  border: 1px solid var(--glass-border);
+  outline: none;
+  cursor: pointer;
+  transition: box-shadow 180ms ease;
+}
+
+.lb-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 12px var(--accent-glow);
+  cursor: pointer;
+  transition: transform 160ms var(--ease-spring), box-shadow 160ms ease;
+}
+
+.lb-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+  box-shadow: 0 0 18px var(--accent-glow);
+}
+
+.lb-slider:focus-visible {
+  box-shadow: var(--ring-focus);
+}
+
+.lb-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- 7. LiquidBounce HUD Notification Stack ---------- */
+#toast-stack {
+  position: fixed;
+  top: calc(var(--titlebar-h) + 12px);
+  right: 16px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.toast-item {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--glass-bg-solid);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-lg);
+  pointer-events: auto;
+  animation: toastEnter calc(320ms * var(--motion-scale)) var(--ease-spring) forwards;
+}
+
+.toast-item.leaving {
+  animation: toastLeave calc(220ms * var(--motion-scale)) ease-in forwards;
+}
+
+.toast-accent-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--toast-color, var(--accent));
+  box-shadow: 0 0 12px var(--toast-color, var(--accent));
+}
+
+.toast-icon {
+  color: var(--toast-color, var(--accent));
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.toast-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.toast-msg {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.toast-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  padding: 2px;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 150ms ease, background 150ms ease;
+}
+
+.toast-close:hover {
+  color: var(--text-primary);
+  background: var(--glass-highlight);
+}
+
+.toast-progress {
+  position: absolute;
+  left: 4px;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: var(--toast-color, var(--accent));
+  transform-origin: left center;
+  animation: toastCountdown var(--toast-duration, 3800ms) linear forwards;
+}
+
+.toast-item:hover .toast-progress {
+  animation-play-state: paused;
+}
+
+.toast-item[data-kind="success"] { --toast-color: var(--success); }
+.toast-item[data-kind="error"] { --toast-color: var(--danger); }
+.toast-item[data-kind="warning"] { --toast-color: var(--warning); }
+.toast-item[data-kind="info"] { --toast-color: var(--accent); }
+.toast-item[data-kind="gold"] { --toast-color: var(--gold); }
+
+@keyframes toastEnter {
+  from { opacity: 0; transform: translate3d(40px, 0, 0) scale(0.95); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes toastLeave {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(36px, 0, 0) scale(0.95); }
+}
+@keyframes toastCountdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+/* ---------- 8. Modals, Drawers, Popovers & Context Menu Motion ---------- */
+@keyframes overlayFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modalPopIn {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes drawerSlideIn {
+  from { opacity: 0; transform: translate3d(42px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes popoverDrop {
+  from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes pulseRing {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+  50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+}
+@keyframes arcaneSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.arcane-watermark svg {
+  animation: arcaneSpin 90s linear infinite;
+}
+
+.status-dot.live {
+  animation: pulseRing 2.2s ease-out infinite;
+}
+
+/* ---------- 9. Reduced Motion & Off Mode ---------- */
+[data-motion="off"] *,
+body.reduced-motion *,
+[data-motion="off"] .backdrop-img,
+body.reduced-motion .backdrop-img,
+[data-motion="off"] .arcane-watermark svg,
+body.reduced-motion .arcane-watermark svg {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop-img,
+  .arcane-watermark svg,
+  .status-dot.live {
+    animation: none !important;
+  }
+  .tab-panel.exit-to-left,
+  .tab-panel.exit-to-right,
+  .tab-panel.enter-from-left,
+  .tab-panel.enter-from-right,
+  .stagger-animate .stagger-item {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  #nav-liquid-pill,
+  .subtab-pill {
+    transition-duration: 0.001ms !important;
+  }
+}

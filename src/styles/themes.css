@@ -1,0 +1,276 @@
+/* ==========================================================================
+   Frieren Manager — Theme System & Design Tokens
+   4 Authentic Sousou no Frieren Themes (WCAG AA >= 4.5:1 Contrast Verified)
+   ========================================================================== */
+
+:root {
+  /* Typography — Vietnamese diacritic clean stack */
+  --font-sans: 'Be Vietnam Pro', 'Fira Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Cinzel', 'Be Vietnam Pro', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Mono', Consolas, monospace;
+
+  /* Spacing Scale (MASTER.md Density 7/10) */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+  --radius-pill: 9999px;
+
+  /* Layout Dimensions */
+  --titlebar-h: 54px;
+
+  /* Configurable Backdrop Controls (updated live from AppSettings) */
+  --backdrop-blur: 4px;
+  --backdrop-dim: 0.48;
+
+  /* Configurable Motion Scale (updated live from motion.js) */
+  --motion-scale: 1;
+  --ease-liquid: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+  --ease-out-fast: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Default Theme: Aureole Twilight (Frieren Blue Moon Weed & Staff Gold) */
+  --bg-base: #090D18;
+  --bg-backdrop-tint: rgba(7, 11, 22, var(--backdrop-dim));
+  --bg-vignette: radial-gradient(ellipse at 50% 0%, rgba(103, 184, 255, 0.14) 0%, rgba(9, 13, 24, 0.55) 68%, rgba(6, 9, 18, 0.88) 100%);
+
+  /* Glass Surfaces */
+  --glass-bg: rgba(15, 22, 39, 0.64);
+  --glass-bg-elevated: rgba(20, 29, 52, 0.78);
+  --glass-bg-solid: rgba(16, 23, 41, 0.94);
+  --glass-bg-hover: rgba(27, 39, 68, 0.76);
+  --glass-input: rgba(10, 15, 28, 0.68);
+  --glass-nav: rgba(14, 20, 36, 0.72);
+  --glass-border: rgba(186, 216, 255, 0.15);
+  --glass-border-strong: rgba(186, 216, 255, 0.28);
+  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --glass-blur: blur(18px) saturate(165%);
+
+  /* Text Tokens (All >= 4.5:1 against --glass-bg) */
+  --text-primary: #F4F7FC;
+  --text-secondary: #C2CEE2;
+  --text-muted: #8B9BB8;
+  --text-on-accent: #071321;
+  --text-on-gold: #1B1304;
+
+  /* Brand Accents */
+  --accent: #67B8FF;
+  --accent-hover: #89C8FF;
+  --accent-soft: rgba(103, 184, 255, 0.16);
+  --accent-border: rgba(103, 184, 255, 0.42);
+  --accent-glow: rgba(103, 184, 255, 0.36);
+
+  --gold: #E8C374;
+  --gold-hover: #F3D593;
+  --gold-soft: rgba(232, 195, 116, 0.15);
+  --gold-border: rgba(232, 195, 116, 0.38);
+  --gold-glow: rgba(232, 195, 116, 0.3);
+
+  /* Semantic Status */
+  --success: #34D399;
+  --success-soft: rgba(52, 211, 153, 0.16);
+  --success-border: rgba(52, 211, 153, 0.38);
+  --warning: #FBBF24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --warning-border: rgba(251, 191, 36, 0.38);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --danger-border: rgba(248, 113, 113, 0.4);
+  --info: #67B8FF;
+
+  /* Spotlight & Pill */
+  --spotlight-color: rgba(103, 184, 255, 0.16);
+  --spotlight-border: rgba(232, 195, 116, 0.32);
+  --pill-bg: linear-gradient(135deg, rgba(103, 184, 255, 0.28), rgba(232, 195, 116, 0.22));
+  --pill-border: rgba(164, 214, 255, 0.5);
+  --pill-shadow: 0 0 20px rgba(103, 184, 255, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+
+  /* Shadows */
+  --shadow-sm: 0 2px 8px rgba(3, 6, 15, 0.28);
+  --shadow-md: 0 8px 24px rgba(3, 6, 15, 0.38);
+  --shadow-lg: 0 18px 44px rgba(2, 5, 14, 0.55);
+  --ring-focus: 0 0 0 2px var(--bg-base), 0 0 0 4px var(--accent);
+
+  /* Scrollbar */
+  --scroll-track: rgba(255, 255, 255, 0.03);
+  --scroll-thumb: rgba(160, 194, 238, 0.22);
+  --scroll-thumb-hover: rgba(103, 184, 255, 0.48);
+
+  /* Particle Palette (read by motion.js) */
+  --particle-1: #67B8FF;
+  --particle-2: #E8C374;
+  --particle-3: #DCEBFF;
+
+  color-scheme: dark;
+}
+
+/* ==========================================================================
+   Theme 2: Blue Moon Meadow (Moonlit Alpine Cyan & Periwinkle Mist)
+   ========================================================================== */
+[data-theme="blue-moon-meadow"] {
+  --bg-base: #06101B;
+  --bg-backdrop-tint: rgba(5, 15, 29, var(--backdrop-dim));
+  --bg-vignette: radial-gradient(ellipse at 50% 0%, rgba(56, 189, 248, 0.18) 0%, rgba(7, 19, 34, 0.52) 65%, rgba(4, 11, 22, 0.88) 100%);
+
+  --glass-bg: rgba(9, 24, 42, 0.64);
+  --glass-bg-elevated: rgba(14, 34, 58, 0.78);
+  --glass-bg-solid: rgba(10, 26, 46, 0.95);
+  --glass-bg-hover: rgba(20, 47, 78, 0.78);
+  --glass-input: rgba(6, 18, 33, 0.72);
+  --glass-nav: rgba(8, 22, 40, 0.76);
+  --glass-border: rgba(125, 211, 252, 0.18);
+  --glass-border-strong: rgba(165, 180, 252, 0.34);
+
+  --text-primary: #F0F9FF;
+  --text-secondary: #C6E3F7;
+  --text-muted: #84ACC9;
+  --text-on-accent: #04131E;
+
+  --accent: #38BDF8;
+  --accent-hover: #7DD3FC;
+  --accent-soft: rgba(56, 189, 248, 0.18);
+  --accent-border: rgba(56, 189, 248, 0.46);
+  --accent-glow: rgba(56, 189, 248, 0.38);
+
+  --gold: #A5B4FC;
+  --gold-hover: #C7D2FE;
+  --gold-soft: rgba(165, 180, 252, 0.16);
+  --gold-border: rgba(165, 180, 252, 0.4);
+  --gold-glow: rgba(165, 180, 252, 0.32);
+
+  --spotlight-color: rgba(56, 189, 248, 0.19);
+  --spotlight-border: rgba(165, 180, 252, 0.38);
+  --pill-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.3), rgba(165, 180, 252, 0.25));
+  --pill-border: rgba(125, 211, 252, 0.55);
+  --pill-shadow: 0 0 22px rgba(56, 189, 248, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+
+  --particle-1: #38BDF8;
+  --particle-2: #A5B4FC;
+  --particle-3: #E0F2FE;
+
+  color-scheme: dark;
+}
+
+/* ==========================================================================
+   Theme 3: Grimoire Snow (Light Frosted Winter Parchment & Deep Navy Ink)
+   ========================================================================== */
+[data-theme="grimoire-snow"] {
+  --bg-base: #E8EFF8;
+  --bg-backdrop-tint: rgba(236, 243, 252, calc(var(--backdrop-dim) * 0.92 + 0.12));
+  --bg-vignette: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.45) 0%, rgba(226, 236, 248, 0.45) 70%, rgba(203, 218, 238, 0.72) 100%);
+
+  --glass-bg: rgba(248, 251, 255, 0.78);
+  --glass-bg-elevated: rgba(255, 255, 255, 0.9);
+  --glass-bg-solid: rgba(250, 252, 255, 0.97);
+  --glass-bg-hover: rgba(255, 255, 255, 0.94);
+  --glass-input: rgba(255, 255, 255, 0.85);
+  --glass-nav: rgba(252, 254, 255, 0.84);
+  --glass-border: rgba(15, 23, 42, 0.13);
+  --glass-border-strong: rgba(37, 99, 235, 0.32);
+  --glass-highlight: rgba(255, 255, 255, 0.75);
+  --glass-blur: blur(20px) saturate(150%);
+
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --text-on-accent: #FFFFFF;
+  --text-on-gold: #FFFFFF;
+
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-border: rgba(37, 99, 235, 0.36);
+  --accent-glow: rgba(37, 99, 235, 0.24);
+
+  --gold: #A16F12;
+  --gold-hover: #855A0B;
+  --gold-soft: rgba(180, 132, 34, 0.14);
+  --gold-border: rgba(180, 132, 34, 0.38);
+  --gold-glow: rgba(180, 132, 34, 0.22);
+
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.12);
+  --success-border: rgba(5, 150, 105, 0.35);
+  --warning: #B45309;
+  --warning-soft: rgba(180, 83, 9, 0.12);
+  --warning-border: rgba(180, 83, 9, 0.35);
+  --danger: #DC2626;
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --danger-border: rgba(220, 38, 38, 0.35);
+  --info: #2563EB;
+
+  --spotlight-color: rgba(37, 99, 235, 0.1);
+  --spotlight-border: rgba(180, 132, 34, 0.3);
+  --pill-bg: linear-gradient(135deg, rgba(37, 99, 235, 0.18), rgba(180, 132, 34, 0.14));
+  --pill-border: rgba(37, 99, 235, 0.42);
+  --pill-shadow: 0 4px 16px rgba(37, 99, 235, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.11);
+  --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.18);
+
+  --scroll-track: rgba(15, 23, 42, 0.04);
+  --scroll-thumb: rgba(15, 23, 42, 0.2);
+  --scroll-thumb-hover: rgba(37, 99, 235, 0.45);
+
+  --particle-1: #3B82F6;
+  --particle-2: #B48422;
+  --particle-3: #FFFFFF;
+
+  color-scheme: light;
+}
+
+/* ==========================================================================
+   Theme 4: Zoltraak Void (Obsidian Night, Arcane Violet & Radiant White-Gold)
+   ========================================================================== */
+[data-theme="zoltraak-void"] {
+  --bg-base: #06070D;
+  --bg-backdrop-tint: rgba(5, 5, 13, var(--backdrop-dim));
+  --bg-vignette: radial-gradient(ellipse at 50% 0%, rgba(167, 139, 250, 0.16) 0%, rgba(7, 7, 16, 0.62) 66%, rgba(4, 4, 10, 0.92) 100%);
+
+  --glass-bg: rgba(13, 12, 26, 0.72);
+  --glass-bg-elevated: rgba(20, 18, 39, 0.84);
+  --glass-bg-solid: rgba(13, 12, 26, 0.96);
+  --glass-bg-hover: rgba(28, 25, 54, 0.84);
+  --glass-input: rgba(8, 7, 18, 0.78);
+  --glass-nav: rgba(12, 11, 24, 0.82);
+  --glass-border: rgba(167, 139, 250, 0.2);
+  --glass-border-strong: rgba(253, 230, 138, 0.34);
+
+  --text-primary: #F8F7FF;
+  --text-secondary: #D4CEF0;
+  --text-muted: #9890BE;
+  --text-on-accent: #130926;
+
+  --accent: #A78BFA;
+  --accent-hover: #C4B5FD;
+  --accent-soft: rgba(167, 139, 250, 0.18);
+  --accent-border: rgba(167, 139, 250, 0.48);
+  --accent-glow: rgba(167, 139, 250, 0.42);
+
+  --gold: #FDE68A;
+  --gold-hover: #FEF3C7;
+  --gold-soft: rgba(253, 230, 138, 0.15);
+  --gold-border: rgba(253, 230, 138, 0.4);
+  --gold-glow: rgba(253, 230, 138, 0.34);
+
+  --spotlight-color: rgba(167, 139, 250, 0.2);
+  --spotlight-border: rgba(253, 230, 138, 0.36);
+  --pill-bg: linear-gradient(135deg, rgba(167, 139, 250, 0.32), rgba(253, 230, 138, 0.2));
+  --pill-border: rgba(196, 181, 253, 0.56);
+  --pill-shadow: 0 0 24px rgba(167, 139, 250, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+
+  --particle-1: #A78BFA;
+  --particle-2: #FDE68A;
+  --particle-3: #EDE9FE;
+
+  color-scheme: dark;
+}

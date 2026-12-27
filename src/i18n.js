@@ -101,6 +101,16 @@ export const DICT = {
 
       // Popovers
       tileTitle: 'Xếp lưới cửa sổ Roblox',
+      tilePresetAuto: 'Auto-Fit',
+      tilePresetAutoSub: 'Tự chia đều màn hình',
+      tilePreset2x2Full: '2×2 Full',
+      tilePreset3x2Full: '3×2 Full',
+      tilePreset3x3Full: '3×3 Full',
+      tilePresetMaster: 'Master + Stack',
+      tilePresetCustomGrid: 'Custom Grid (C×R)',
+      tilePresetFixed: 'Mini Farm (W×H)',
+      tileCols: 'Số cột (1–8)',
+      tileRows: 'Số hàng (1–8)',
       tilePreset2x2: 'Lưới 2×2 (640×360)',
       tilePreset3x2: 'Lưới 3×2 (420×260)',
       tilePreset4x2: 'Lưới 4×2 (320×220)',
@@ -515,6 +525,18 @@ export const DICT = {
         name: 'Tuyết phương Bắc Aureole',
         desc: 'Hoàng hôn vàng nhạt giữa tuyết trắng',
       },
+      'frieren-lanterns': {
+        name: 'Đêm Đèn Lồng Aureole',
+        desc: 'Ánh đèn lồng ấm áp giữa bầu trời đêm',
+      },
+      'frieren-grimoire': {
+        name: 'Thư Viện Ma Đạo Thư',
+        desc: 'Không gian phép thuật cổ điển & ánh sáng vàng',
+      },
+      'frieren-eclipse': {
+        name: 'Nguyệt Thực Hoa Lam',
+        desc: 'Bóng trăng huyền bí bên cánh hoa lam',
+      },
     },
   },
 
@@ -614,6 +636,16 @@ export const DICT = {
       targetFallbackWarn: 'Could not reach Roblox API — saved raw Place ID / link locally.',
 
       tileTitle: 'Tile Roblox Windows',
+      tilePresetAuto: 'Auto-Fit',
+      tilePresetAutoSub: 'Balanced full screen',
+      tilePreset2x2Full: '2×2 Full',
+      tilePreset3x2Full: '3×2 Full',
+      tilePreset3x3Full: '3×3 Full',
+      tilePresetMaster: 'Master + Stack',
+      tilePresetCustomGrid: 'Custom Grid (C×R)',
+      tilePresetFixed: 'Mini Farm (W×H)',
+      tileCols: 'Columns (1–8)',
+      tileRows: 'Rows (1–8)',
       tilePreset2x2: '2×2 Grid (640×360)',
       tilePreset3x2: '3×2 Grid (420×260)',
       tilePreset4x2: '4×2 Grid (320×220)',
@@ -1015,6 +1047,18 @@ export const DICT = {
       'frieren-snow': {
         name: 'Northern Aureole Snow',
         desc: 'Serene winter horizon & golden mist',
+      },
+      'frieren-lanterns': {
+        name: 'Aureole Lantern Night',
+        desc: 'Warm floating lanterns beneath a twilight sky',
+      },
+      'frieren-grimoire': {
+        name: 'Arcane Grimoire Library',
+        desc: 'Ancient spellbooks bathed in golden glow',
+      },
+      'frieren-eclipse': {
+        name: 'Blue Moon Eclipse',
+        desc: 'Lunar eclipse over luminous blue moon weeds',
       },
     },
   },

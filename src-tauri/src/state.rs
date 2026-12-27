@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
 
@@ -213,6 +213,8 @@ pub struct AppSettings {
     pub tile_corner: u32,
     #[serde(default = "default_tile_gap")]
     pub tile_gap: u32,
+    #[serde(default = "default_tile_mode")]
+    pub tile_mode: String,
     #[serde(default = "default_true")]
     pub graphics_auto: bool,
     #[serde(default = "default_graphics_level")]
@@ -327,6 +329,7 @@ impl Default for AppSettings {
             tile_height: default_tile_height(),
             tile_corner: 0,
             tile_gap: default_tile_gap(),
+            tile_mode: default_tile_mode(),
             graphics_auto: true,
             graphics_level: default_graphics_level(),
             fps_unlimited: false,
@@ -631,6 +634,9 @@ fn default_tile_height() -> u32 {
 fn default_tile_gap() -> u32 {
     6
 }
+fn default_tile_mode() -> String {
+    "auto".to_string()
+}
 fn default_graphics_level() -> u32 {
     3
 }
@@ -715,6 +721,7 @@ mod tests {
         assert_eq!(s.custom_wallpaper_data, "");
         assert!(!s.ram_lock_enabled);
         assert_eq!(s.ram_lock_mb, 200);
+        assert_eq!(s.tile_mode, "auto");
     }
 
     #[test]

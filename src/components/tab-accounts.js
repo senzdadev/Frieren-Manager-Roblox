@@ -5,7 +5,7 @@ import { invoke } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
 import { state, notify, getInstance, escapeHtml, resolveTargetSafe } from '../state.js';
-import { showToast, tweenNumber } from '../motion.js';
+import { showToast, tweenNumber, applyStaggerCascade } from '../motion.js';
 import {
   openAddAccountModal,
   openEditAccountModal,
@@ -456,6 +456,7 @@ function bindAccountsEvents(container) {
     btn.addEventListener('click', () => {
       state.accountsFilter = btn.dataset.accFilter;
       renderAccountsTab(container);
+      applyStaggerCascade(container);
     });
   });
 
@@ -464,6 +465,7 @@ function bindAccountsEvents(container) {
       state.accountsView = btn.dataset.accView;
       try { localStorage.setItem('frieren_accounts_view', state.accountsView); } catch {}
       renderAccountsTab(container);
+      applyStaggerCascade(container);
     });
   });
 
@@ -581,32 +583,94 @@ function bindAccountsEvents(container) {
     }
   });
 
-  // Tile Windows Popover
+  // Smart Visual Grid Picker Popover
   container.querySelector('#btn-tile-popover')?.addEventListener('click', (e) => {
     const s = state.settings;
+    const savedMode = String(s.tileMode || 'auto');
+    const BUILTIN_MODES = new Set(['auto', 'grid:2x2', 'grid:3x2', 'grid:3x3', 'master', 'fixed']);
+    const customMatch = /^grid:(\d+)x(\d+)$/i.exec(savedMode);
+    let customCols = customMatch ? Math.max(1, Math.min(8, Number(customMatch[1]))) : 4;
+    let customRows = customMatch ? Math.max(1, Math.min(8, Number(customMatch[2]))) : 2;
+    let selectedMode = BUILTIN_MODES.has(savedMode) ? savedMode : 'custom-grid';
+
+    const presets = [
+      {
+        mode: 'auto',
+        label: t('accounts.tilePresetAuto'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14" height="9" rx="1.5" fill="currentColor" fill-opacity="0.22"/><rect x="18.5" y="1.5" width="14" height="9" rx="1.5"/><rect x="1.5" y="12.5" width="14" height="8" rx="1.5"/><rect x="18.5" y="12.5" width="14" height="8" rx="1.5" fill="currentColor" fill-opacity="0.18"/></svg>`,
+      },
+      {
+        mode: 'grid:2x2',
+        label: t('accounts.tilePreset2x2Full'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="1.5" y="12" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="12" width="14.5" height="8.5" rx="1.2"/></svg>`,
+      },
+      {
+        mode: 'grid:3x2',
+        label: t('accounts.tilePreset3x2Full'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="12.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="23.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="1.5" y="12" width="9" height="8.5" rx="1"/><rect x="12.5" y="12" width="9" height="8.5" rx="1"/><rect x="23.5" y="12" width="9" height="8.5" rx="1"/></svg>`,
+      },
+      {
+        mode: 'grid:3x3',
+        label: t('accounts.tilePreset3x3Full'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="15.5" width="9" height="5" rx="0.8"/></svg>`,
+      },
+      {
+        mode: 'master',
+        label: t('accounts.tilePresetMaster'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="19" height="19" rx="1.4" fill="currentColor" fill-opacity="0.22"/><rect x="22.5" y="1.5" width="10" height="5.2" rx="1"/><rect x="22.5" y="8.4" width="10" height="5.2" rx="1"/><rect x="22.5" y="15.3" width="10" height="5.2" rx="1"/></svg>`,
+      },
+      {
+        mode: 'custom-grid',
+        label: t('accounts.tilePresetCustomGrid'),
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="6.5" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/><rect x="9.8" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="1.5" width="6.1" height="8.5" rx="0.9"/><rect x="1.5" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="9.8" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="12" width="6.1" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/></svg>`,
+      },
+      {
+        mode: 'fixed',
+        label: t('accounts.tilePresetFixed'),
+        fullWidth: true,
+        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="31" height="19" rx="1.5" stroke-dasharray="2 2" opacity="0.45"/><rect x="3.5" y="3.5" width="10" height="7" rx="1" fill="currentColor" fill-opacity="0.22"/><rect x="15" y="3.5" width="10" height="7" rx="1"/></svg>`,
+      },
+    ];
+
     openPopover(
       e.currentTarget,
       `
         <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:7px;">${icon('grid', 15)} ${escapeHtml(t('accounts.tileTitle'))}</div>
-        <div style="display:flex;flex-direction:column;gap:5px;">
-          <button type="button" class="btn btn-xs" data-tile-preset="640x360">${escapeHtml(t('accounts.tilePreset2x2'))}</button>
-          <button type="button" class="btn btn-xs" data-tile-preset="420x260">${escapeHtml(t('accounts.tilePreset3x2'))}</button>
-          <button type="button" class="btn btn-xs" data-tile-preset="320x220">${escapeHtml(t('accounts.tilePreset4x2'))}</button>
+        <div class="grid-presets-grid">
+          ${presets
+            .map(
+              (pr) => `
+            <button type="button" class="grid-preset-card ${selectedMode === pr.mode ? 'active' : ''}" data-tile-mode="${pr.mode}" ${pr.fullWidth ? 'style="grid-column:span 2;"' : ''}>
+              ${pr.svg}
+              <span class="grid-preset-label">${escapeHtml(pr.label)}</span>
+            </button>`
+            )
+            .join('')}
         </div>
-        <div class="form-row-2">
+        <div class="form-row-2 ${selectedMode === 'custom-grid' ? '' : 'hidden'}" id="pop-tile-custom-grid-row">
+          <div class="form-group">
+            <label class="form-label">${escapeHtml(t('accounts.tileCols'))}</label>
+            <input id="pop-tile-cols" type="number" min="1" max="8" class="input mono" value="${customCols}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">${escapeHtml(t('accounts.tileRows'))}</label>
+            <input id="pop-tile-rows" type="number" min="1" max="8" class="input mono" value="${customRows}" />
+          </div>
+        </div>
+        <div class="form-row-2 ${selectedMode === 'fixed' ? '' : 'hidden'}" id="pop-tile-fixed-row">
           <div class="form-group">
             <label class="form-label">${escapeHtml(t('accounts.tileWidth'))}</label>
-            <input id="pop-tile-w" type="number" class="input mono" value="${s.tileWidth}" />
+            <input id="pop-tile-w" type="number" class="input mono" value="${s.tileWidth || 420}" />
           </div>
           <div class="form-group">
             <label class="form-label">${escapeHtml(t('accounts.tileHeight'))}</label>
-            <input id="pop-tile-h" type="number" class="input mono" value="${s.tileHeight}" />
+            <input id="pop-tile-h" type="number" class="input mono" value="${s.tileHeight || 260}" />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-group">
             <label class="form-label">${escapeHtml(t('accounts.tileGap'))}</label>
-            <input id="pop-tile-gap" type="number" class="input mono" value="${s.tileGap}" />
+            <input id="pop-tile-gap" type="number" class="input mono" value="${s.tileGap ?? 6}" />
           </div>
           <div class="form-group">
             <label class="form-label">${escapeHtml(t('accounts.tileCorner'))}</label>
@@ -624,24 +688,45 @@ function bindAccountsEvents(container) {
         </div>
       `,
       (panel) => {
-        panel.querySelectorAll('[data-tile-preset]').forEach((b) => {
+        const customGridRow = panel.querySelector('#pop-tile-custom-grid-row');
+        const fixedRow = panel.querySelector('#pop-tile-fixed-row');
+        const resolveEffectiveMode = () => {
+          if (selectedMode === 'custom-grid') {
+            const c = Math.max(1, Math.min(8, Math.round(Number(panel.querySelector('#pop-tile-cols')?.value || 4))));
+            const r = Math.max(1, Math.min(8, Math.round(Number(panel.querySelector('#pop-tile-rows')?.value || 2))));
+            return `grid:${c}x${r}`;
+          }
+          return selectedMode;
+        };
+
+        const applyTile = async () => {
+          const effectiveMode = resolveEffectiveMode();
+          const width = Number(panel.querySelector('#pop-tile-w')?.value || s.tileWidth || 420);
+          const height = Number(panel.querySelector('#pop-tile-h')?.value || s.tileHeight || 260);
+          const gap = Number(panel.querySelector('#pop-tile-gap')?.value ?? 6);
+          const corner = Number(panel.querySelector('#pop-tile-corner')?.value || 0);
+          state.settings = await invoke('settings_save', {
+            patch: { tileMode: effectiveMode, tileWidth: width, tileHeight: height, tileGap: gap, tileCorner: corner },
+          });
+          const ids = state.instances.map((i) => i.accountId);
+          const res = await invoke('roblox_tile', { accountIds: ids, width, height, corner, gap, append: false, mode: effectiveMode });
+          showToast({ kind: 'success', title: t('accounts.tileWindows'), message: `${res.placed} windows · ${effectiveMode}` });
+          closePopover();
+        };
+
+        panel.querySelectorAll('[data-tile-mode]').forEach((b) => {
           b.addEventListener('click', () => {
-            const [w, h] = b.dataset.tilePreset.split('x');
-            panel.querySelector('#pop-tile-w').value = w;
-            panel.querySelector('#pop-tile-h').value = h;
+            selectedMode = b.dataset.tileMode;
+            panel.querySelectorAll('[data-tile-mode]').forEach((x) => x.classList.toggle('active', x.dataset.tileMode === selectedMode));
+            customGridRow?.classList.toggle('hidden', selectedMode !== 'custom-grid');
+            fixedRow?.classList.toggle('hidden', selectedMode !== 'fixed');
+          });
+          b.addEventListener('dblclick', () => {
+            selectedMode = b.dataset.tileMode;
+            applyTile();
           });
         });
-        panel.querySelector('#pop-do-tile')?.addEventListener('click', async () => {
-          const width = Number(panel.querySelector('#pop-tile-w').value || 420);
-          const height = Number(panel.querySelector('#pop-tile-h').value || 260);
-          const gap = Number(panel.querySelector('#pop-tile-gap').value || 6);
-          const corner = Number(panel.querySelector('#pop-tile-corner').value || 0);
-          state.settings = await invoke('settings_save', { patch: { tileWidth: width, tileHeight: height, tileGap: gap, tileCorner: corner } });
-          const ids = state.instances.map((i) => i.accountId);
-          const res = await invoke('roblox_tile', { accountIds: ids, width, height, corner, gap, append: false });
-          showToast({ kind: 'success', title: t('accounts.tileWindows'), message: `${res.placed} windows` });
-          closePopover();
-        });
+        panel.querySelector('#pop-do-tile')?.addEventListener('click', applyTile);
         panel.querySelector('#pop-do-untile')?.addEventListener('click', async () => {
           const res = await invoke('roblox_untile');
           showToast({ kind: 'info', title: t('accounts.untile'), message: `${res.restored} restored` });
@@ -822,6 +907,7 @@ function bindAccountsEvents(container) {
       corner: s.tileCorner,
       gap: s.tileGap,
       append: false,
+      mode: s.tileMode || 'auto',
     });
     showToast({ kind: 'success', title: t('accounts.tileSelected'), message: `${res.placed} tiled` });
   });

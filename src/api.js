@@ -89,6 +89,7 @@ const mockDB = {
     tileHeight: 260,
     tileCorner: 0,
     tileGap: 6,
+    tileMode: 'auto',
     graphicsAuto: true,
     graphicsLevel: 3,
     fpsUnlimited: false,
@@ -355,7 +356,7 @@ async function mockInvoke(cmd, args = {}) {
   switch (cmd) {
     case 'app_info':
       return {
-        version: '1.0.1',
+        version: '1.0.2',
         name: 'Frieren Manager',
         platform: 'windows-demo',
         helperReady: true,
@@ -364,7 +365,7 @@ async function mockInvoke(cmd, args = {}) {
     case 'app_check_update':
       return {
         available: false,
-        currentVersion: '1.0.1',
+        currentVersion: '1.0.2',
         latestVersion: null,
         notes: null,
       };
@@ -615,9 +616,19 @@ async function mockInvoke(cmd, args = {}) {
       return true;
     }
     case 'roblox_tile': {
-      const count = (args.accountIds?.length ? args.accountIds.length : mockDB.instances.length);
-      pushMockLog('NATIVE', 'info', `Tiled ${count} windows (${args.width}x${args.height}, gap=${args.gap})`);
-      return { placed: count };
+      const mode = args.mode || mockDB.settings.tileMode || 'auto';
+      const ids = args.accountIds?.length ? new Set(args.accountIds) : null;
+      let placed = 0;
+      mockDB.instances.forEach((i) => {
+        if (!ids || ids.has(i.accountId)) {
+          i.hidden = false;
+          i.minimized = false;
+          placed += 1;
+        }
+      });
+      if (placed > 0) emitMock('instances-updated', [...mockDB.instances]);
+      pushMockLog('NATIVE', 'info', `Tiled ${placed} windows (mode=${mode}, ${args.width}x${args.height}, gap=${args.gap})`);
+      return { placed };
     }
     case 'roblox_untile':
       pushMockLog('NATIVE', 'info', `Restored ${mockDB.instances.length} tiled windows`);

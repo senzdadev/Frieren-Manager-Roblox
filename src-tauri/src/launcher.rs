@@ -504,9 +504,22 @@ pub async fn launch_account(
             let s = st.settings.read().clone();
             let _ = st.helper.set_volume(s.master_volume).await;
             if s.auto_tile_on_launch && win_mode != "hide" && win_mode != "min" {
+                let tile_pids: Vec<u32> = if s.tile_mode.eq_ignore_ascii_case("fixed") {
+                    vec![pid]
+                } else {
+                    st.instances.read().values().map(|i| i.pid).collect()
+                };
                 let _ = st
                     .helper
-                    .tile(&[pid], s.tile_width, s.tile_height, s.tile_corner, s.tile_gap, true)
+                    .tile(
+                        &tile_pids,
+                        s.tile_width,
+                        s.tile_height,
+                        s.tile_corner,
+                        s.tile_gap,
+                        s.tile_mode.eq_ignore_ascii_case("fixed"),
+                        &s.tile_mode,
+                    )
                     .await;
             }
         }

@@ -1094,6 +1094,7 @@ pub async fn roblox_tile(
     corner: Option<u32>,
     gap: Option<u32>,
     append: Option<bool>,
+    mode: Option<String>,
 ) -> Result<PlacedResponse, String> {
     let settings = state.settings.read().clone();
     let w = width.unwrap_or(settings.tile_width);
@@ -1101,15 +1102,30 @@ pub async fn roblox_tile(
     let c = corner.unwrap_or(settings.tile_corner);
     let g = gap.unwrap_or(settings.tile_gap);
     let app_flag = append.unwrap_or(false);
+    let tile_mode = crate::helper::normalize_tile_mode(
+        mode.as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&settings.tile_mode),
+    );
 
-    let pids: Vec<u32> = {
+    let (pids, tiled_ids): (Vec<u32>, Vec<String>) = {
         let map = state.instances.read();
         match account_ids {
-            Some(ids) if !ids.is_empty() => ids
-                .iter()
-                .filter_map(|id| map.get(id).map(|i| i.pid))
-                .collect(),
-            _ => map.values().map(|i| i.pid).collect(),
+            Some(ids) if !ids.is_empty() => {
+                let mut p = Vec::new();
+                let mut a = Vec::new();
+                for id in ids {
+                    if let Some(i) = map.get(&id) {
+                        p.push(i.pid);
+                        a.push(id);
+                    }
+                }
+                (p, a)
+            }
+            _ => (
+                map.values().map(|i| i.pid).collect(),
+                map.keys().cloned().collect(),
+            ),
         }
     };
 
@@ -1125,9 +1141,34 @@ pub async fn roblox_tile(
 
     let placed = state
         .helper
-        .tile(&target_pids, w, h, c, g, app_flag)
+        .tile(&target_pids, w, h, c, g, app_flag, &tile_mode)
         .await?;
-    state.push_log("NATIVE", "info", format!("Tiled {placed} window(s)"), format!("{w}x{h} corner={c} gap={g}"));
+
+    if placed > 0 && !tiled_ids.is_empty() {
+        let mut changed = false;
+        {
+            let mut map = state.instances.write();
+            for aid in &tiled_ids {
+                if let Some(inst) = map.get_mut(aid) {
+                    if inst.hidden || inst.minimized {
+                        inst.hidden = false;
+                        inst.minimized = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            state.emit_instances();
+        }
+    }
+
+    state.push_log(
+        "NATIVE",
+        "info",
+        format!("Tiled {placed} window(s) [{tile_mode}]"),
+        format!("{w}x{h} corner={c} gap={g}"),
+    );
     Ok(PlacedResponse { placed })
 }
 

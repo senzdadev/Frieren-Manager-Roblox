@@ -33,6 +33,7 @@ function likePct(g) {
 }
 
 let chartReqSeq = 0;
+let prevChartsPillRect = null;
 
 export async function loadCharts(force = false) {
   if (!force && state.games.length > 0 && !state.gamesQuery) return;
@@ -190,7 +191,7 @@ export function renderChartsTab(container) {
     const bar = container.querySelector('#charts-subtab-bar');
     const pill = container.querySelector('#charts-subtab-pill');
     const active = bar?.querySelector('.subtab-btn.active');
-    moveSubtabPill(bar, pill, active);
+    prevChartsPillRect = moveSubtabPill(bar, pill, active, prevChartsPillRect);
   });
 
   // Sort buttons

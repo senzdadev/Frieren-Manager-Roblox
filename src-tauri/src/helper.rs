@@ -344,17 +344,20 @@ impl NativeHelper {
         corner: u32,
         gap: u32,
         append: bool,
+        mode: &str,
     ) -> Result<usize, String> {
         let list: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
         let app_flag = if append { 1 } else { 0 };
+        let norm_mode = normalize_tile_mode(mode);
         let cmd = format!(
-            "tile|{}|{}|{}|{}|{}|{}",
+            "tile|{}|{}|{}|{}|{}|{}|{}",
             list.join(","),
             width,
             height,
             corner,
             gap,
-            app_flag
+            app_flag,
+            norm_mode
         );
         let raw = self.send(&cmd, Duration::from_secs(8)).await?;
         Ok(raw.trim().parse().unwrap_or(0))
@@ -433,6 +436,25 @@ impl NativeHelper {
     }
 }
 
+pub fn normalize_tile_mode(mode: &str) -> String {
+    let m = mode.trim().to_ascii_lowercase();
+    match m.as_str() {
+        "auto" | "master" | "fixed" => m,
+        other if other.starts_with("grid:") => {
+            let spec = &other[5..];
+            if let Some((cs, rs)) = spec.split_once('x') {
+                if let (Ok(c), Ok(r)) = (cs.parse::<u32>(), rs.parse::<u32>()) {
+                    let cc = c.clamp(1, 8);
+                    let rr = r.clamp(1, 8);
+                    return format!("grid:{cc}x{rr}");
+                }
+            }
+            "auto".to_string()
+        }
+        _ => "auto".to_string(),
+    }
+}
+
 pub fn parse_pid_csv(raw: &str) -> Vec<u32> {
     raw.split(',')
         .filter_map(|s| s.trim().parse::<u32>().ok())
@@ -495,5 +517,17 @@ mod tests {
         assert_eq!(key_name_to_vk("W"), 0x57);
         assert_eq!(key_name_to_vk("F15"), 0x7E);
         assert_eq!(key_name_to_vk("unknown"), 0x10);
+    }
+
+    #[test]
+    fn normalizes_tile_modes() {
+        assert_eq!(normalize_tile_mode("auto"), "auto");
+        assert_eq!(normalize_tile_mode("MASTER"), "master");
+        assert_eq!(normalize_tile_mode("fixed"), "fixed");
+        assert_eq!(normalize_tile_mode("grid:2x2"), "grid:2x2");
+        assert_eq!(normalize_tile_mode("grid:4x3"), "grid:4x3");
+        assert_eq!(normalize_tile_mode("grid:9x0"), "grid:8x1");
+        assert_eq!(normalize_tile_mode("grid:bad"), "auto");
+        assert_eq!(normalize_tile_mode(""), "auto");
     }
 }

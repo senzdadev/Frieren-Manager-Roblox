@@ -10,6 +10,7 @@ import {
   initCursorSpotlight,
   manaEngine,
   showToast,
+  applyStaggerCascade,
 } from './motion.js';
 import { closeAllOverlays, openHelpModal } from './components/modals.js';
 import { renderAccountsTab, updateTelemetryDom, patchAccountMetricsInPlace } from './components/tab-accounts.js';
@@ -357,11 +358,10 @@ async function wireTauriEvents() {
 }
 
 function syncUiEcoMode() {
-  const eco = Boolean(
-    (state.settings.headlessMode && state.instances.length >= 1) ||
-      (state.settings.antiOverloadMode && state.instances.length >= 2)
-  );
-  manaEngine.setEcoPaused(eco);
+  const headlessPause = Boolean(state.settings.headlessMode && state.instances.length >= 1);
+  const overloadThrottle = Boolean(!headlessPause && state.settings.antiOverloadMode && state.instances.length >= 2);
+  manaEngine.setEcoPaused(headlessPause);
+  manaEngine.setEcoThrottled(overloadThrottle);
 }
 
 function startPreviewPolling() {
@@ -463,6 +463,7 @@ async function bootstrap() {
 
   renderTitlebarChrome();
   renderAllTabs();
+  applyStaggerCascade(document.getElementById(`panel-${state.activeTab}`));
   updateTelemetryDom(state.stats);
   syncUiEcoMode();
   startPreviewPolling();

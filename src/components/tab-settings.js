@@ -5,8 +5,10 @@ import { invoke } from '../api.js';
 import { icon } from '../icons.js';
 import { t, setLang } from '../i18n.js';
 import { state, notify, escapeHtml, normalizeWindowMode } from '../state.js';
-import { showToast, moveSubtabPill, syncAllSliders, syncSliderFill, applyMotionSettings, manaEngine } from '../motion.js';
+import { showToast, moveSubtabPill, syncAllSliders, syncSliderFill, applyMotionSettings, manaEngine, applyStaggerCascade } from '../motion.js';
 import { openPasswordModal, openBackupModal, openConfirm } from './modals.js';
+
+let prevSettingsPillRect = null;
 
 const THEME_META = [
   { id: 'aureole-twilight', swatches: ['#090D18', '#67B8FF', '#E8C374', '#F4F7FC'], suggestedWall: 'frieren-meadow.jpg' },
@@ -15,7 +17,14 @@ const THEME_META = [
   { id: 'zoltraak-void', swatches: ['#06070D', '#A78BFA', '#FDE68A', '#F8F7FF'], suggestedWall: 'frieren-starlight.jpg' },
 ];
 
-const WALLPAPER_FILES = ['frieren-meadow.jpg', 'frieren-starlight.jpg', 'frieren-snow.jpg'];
+const WALLPAPER_FILES = [
+  'frieren-meadow.jpg',
+  'frieren-starlight.jpg',
+  'frieren-snow.jpg',
+  'frieren-lanterns.jpg',
+  'frieren-grimoire.jpg',
+  'frieren-eclipse.jpg',
+];
 
 const THEME_GLASS_RGB = {
   'aureole-twilight': '15, 22, 39',
@@ -45,7 +54,7 @@ export function applyVisualSettings(settings) {
   root.style.setProperty('--backdrop-blur', `${Number(settings.backdropBlur ?? 4)}px`);
   root.style.setProperty('--backdrop-dim', String(Number(settings.backdropDim ?? 0.48)));
 
-  // Custom Accent Color override
+  // Custom Accent Color override (also updates Liquid Pill, Spotlight & Mana Particle-1)
   const accentHex = String(settings.customAccentHex || '').trim();
   const accentRgb = hexToRgb(accentHex);
   if (accentRgb) {
@@ -55,8 +64,26 @@ export function applyVisualSettings(settings) {
     root.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
     root.style.setProperty('--accent-border', `rgba(${r}, ${g}, ${b}, 0.45)`);
     root.style.setProperty('--accent-glow', `rgba(${r}, ${g}, ${b}, 0.36)`);
+    root.style.setProperty('--pill-bg', `linear-gradient(135deg, rgba(${r}, ${g}, ${b}, 0.3), rgba(232, 195, 116, 0.2))`);
+    root.style.setProperty('--pill-border', `rgba(${r}, ${g}, ${b}, 0.54)`);
+    root.style.setProperty('--pill-shadow', `0 0 22px rgba(${r}, ${g}, ${b}, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28)`);
+    root.style.setProperty('--spotlight-color', `rgba(${r}, ${g}, ${b}, 0.18)`);
+    root.style.setProperty('--spotlight-border', `rgba(${r}, ${g}, ${b}, 0.42)`);
+    root.style.setProperty('--particle-1', accentHex);
   } else {
-    ['--accent', '--accent-hover', '--accent-soft', '--accent-border', '--accent-glow'].forEach((k) => root.style.removeProperty(k));
+    [
+      '--accent',
+      '--accent-hover',
+      '--accent-soft',
+      '--accent-border',
+      '--accent-glow',
+      '--pill-bg',
+      '--pill-border',
+      '--pill-shadow',
+      '--spotlight-color',
+      '--spotlight-border',
+      '--particle-1',
+    ].forEach((k) => root.style.removeProperty(k));
   }
 
   // Glass Opacity override
@@ -155,7 +182,7 @@ function renderGeneralPane(s) {
       <div class="setting-row" data-search-text="quit exit update cập nhật thoát ứng dụng">
         <div class="setting-info">
           <div class="setting-label">Frieren Manager</div>
-          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.1')}</div>
+          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.2')}</div>
         </div>
         <div class="setting-control" style="gap:8px;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-check-update">${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}</button>
@@ -684,7 +711,7 @@ export function renderSettingsTab(container) {
     const bar = container.querySelector('#settings-subtab-bar');
     const pill = container.querySelector('#settings-subtab-pill');
     const active = bar?.querySelector('.subtab-btn.active');
-    moveSubtabPill(bar, pill, active);
+    prevSettingsPillRect = moveSubtabPill(bar, pill, active, prevSettingsPillRect);
   });
 
   bindSettingsEvents(container);
@@ -708,6 +735,7 @@ function bindSettingsEvents(container) {
       state.settingsSubtab = btn.dataset.setSubtab;
       state.settingsSearch = '';
       renderSettingsTab(container);
+      applyStaggerCascade(container.querySelector('#settings-pane-host'));
     });
   });
 
@@ -914,7 +942,7 @@ function bindSettingsEvents(container) {
         showToast({ kind: 'gold', title: t('settings.updateAvailableTitle', { ver: res.latestVersion }), message: res.notes || t('settings.updateAvailableDesc'), duration: 6000 });
       } else {
         btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
-        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.1'})` });
+        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.2'})` });
       }
     } catch (err) {
       btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;

@@ -78,12 +78,24 @@ export function moveLiquidPill(barEl, pillEl, targetBtn, animate = true) {
   }, settleMs);
 }
 
-export function moveSubtabPill(barEl, pillEl, targetBtn) {
-  if (!barEl || !pillEl || !targetBtn) return;
+export function moveSubtabPill(barEl, pillEl, targetBtn, prevRect = null) {
+  if (!barEl || !pillEl || !targetBtn) return null;
   const barRect = barEl.getBoundingClientRect();
   const btnRect = targetBtn.getBoundingClientRect();
-  pillEl.style.setProperty('--sub-x', `${btnRect.left - barRect.left}px`);
-  pillEl.style.setProperty('--sub-w', `${btnRect.width}px`);
+  const nextX = btnRect.left - barRect.left;
+  const nextW = btnRect.width;
+
+  if (prevRect && !isReducedMotion()) {
+    pillEl.style.transition = 'none';
+    pillEl.style.setProperty('--sub-x', `${prevRect.x}px`);
+    pillEl.style.setProperty('--sub-w', `${prevRect.w}px`);
+    pillEl.offsetHeight;
+    pillEl.style.transition = '';
+  }
+
+  pillEl.style.setProperty('--sub-x', `${nextX}px`);
+  pillEl.style.setProperty('--sub-w', `${nextW}px`);
+  return { x: nextX, w: nextW };
 }
 
 // ---------- 2. Directional 3D-Depth Tab Transitions + Stagger Cascade ----------
@@ -194,6 +206,8 @@ class ManaParticleEngine {
     this.raf = null;
     this.running = false;
     this.ecoPaused = false;
+    this.ecoThrottled = false;
+    this._lastFrameTime = 0;
     this.windowBlurred = false;
     this.palette = ['#67B8FF', '#E8C374', '#DCEBFF'];
   }
@@ -223,6 +237,10 @@ class ManaParticleEngine {
   setEcoPaused(paused) {
     this.ecoPaused = Boolean(paused);
     this.syncState();
+  }
+
+  setEcoThrottled(throttled) {
+    this.ecoThrottled = Boolean(throttled);
   }
 
   refreshPalette() {
@@ -289,13 +307,20 @@ class ManaParticleEngine {
     }
   }
 
-  loop() {
+  loop(now = performance.now()) {
     if (!this.running || !this.ctx) return;
+    if (this.ecoThrottled && now - this._lastFrameTime < 33) {
+      this.raf = requestAnimationFrame((ts) => this.loop(ts));
+      return;
+    }
+    this._lastFrameTime = now;
+
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.w, this.h);
 
-    const speedMul = motionConfig.speed;
-    for (let i = 0; i < this.particles.length; i++) {
+    const speedMul = motionConfig.speed * (this.ecoThrottled ? 1.4 : 1);
+    const step = this.ecoThrottled ? 2 : 1;
+    for (let i = 0; i < this.particles.length; i += step) {
       const p = this.particles[i];
       p.swayPhase += 0.014 * speedMul;
       p.x += (p.vx + Math.sin(p.swayPhase) * p.swayAmp * 0.35) * speedMul;
@@ -332,7 +357,7 @@ class ManaParticleEngine {
       ctx.restore();
     }
 
-    this.raf = requestAnimationFrame(() => this.loop());
+    this.raf = requestAnimationFrame((ts) => this.loop(ts));
   }
 }
 

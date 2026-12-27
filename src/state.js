@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = {
   tileHeight: 260,
   tileCorner: 0,
   tileGap: 6,
+  tileMode: 'auto',
   graphicsAuto: true,
   graphicsLevel: 3,
   fpsUnlimited: false,
@@ -128,7 +129,14 @@ export const state = {
 
   // Asset manifest (updated automatically if filenames differ)
   assets: {
-    wallpapers: ['frieren-meadow.jpg', 'frieren-starlight.jpg', 'frieren-snow.jpg'],
+    wallpapers: [
+      'frieren-meadow.jpg',
+      'frieren-starlight.jpg',
+      'frieren-snow.jpg',
+      'frieren-lanterns.jpg',
+      'frieren-grimoire.jpg',
+      'frieren-eclipse.jpg',
+    ],
     emblem: 'frieren-emblem.png',
   },
 };

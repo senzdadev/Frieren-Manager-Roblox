@@ -53,7 +53,7 @@ export function renderGroupsTab(container) {
               .map((m) => {
                 const isLive = Boolean(getInstance(m.id));
                 return `<span class="member-chip ${isLive ? 'live' : ''}">
-                  ${m.avatarUrl ? `<img src="${escapeHtml(m.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling?.classList.remove('hidden');" /><span class="status-dot hidden" style="margin-left:4px;"></span>` : `<span class="status-dot" style="margin-left:4px;"></span>`}
+                  ${m.avatarUrl ? `<img src="${escapeHtml(m.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback-next="1" /><span class="status-dot hidden" style="margin-left:4px;"></span>` : `<span class="status-dot" style="margin-left:4px;"></span>`}
                   <span>${escapeHtml(m.username)}</span>
                 </span>`;
               })

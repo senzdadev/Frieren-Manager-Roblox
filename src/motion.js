@@ -3,6 +3,7 @@
 // 60fps Blue Moon Weed / Mana Particle Canvas, HUD Toast Stack
 
 import { icon } from './icons.js';
+import { escapeHtml } from './state.js';
 
 const REDUCED_MQ = window.matchMedia('(prefers-reduced-motion: reduce)');
 let motionConfig = {
@@ -360,8 +361,8 @@ export function showToast({ kind = 'info', title = '', message = '', duration = 
     <div class="toast-accent-bar"></div>
     <span class="toast-icon">${icon(TOAST_ICONS[kind] || 'info', 18)}</span>
     <div class="toast-body">
-      ${title ? `<div class="toast-title">${title}</div>` : ''}
-      ${message ? `<div class="toast-msg">${message}</div>` : ''}
+      ${title ? `<div class="toast-title">${escapeHtml(title)}</div>` : ''}
+      ${message ? `<div class="toast-msg">${escapeHtml(message)}</div>` : ''}
     </div>
     <button class="toast-close" type="button" aria-label="Close notification">${icon('x', 14)}</button>
     <div class="toast-progress"></div>

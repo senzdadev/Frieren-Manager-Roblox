@@ -4,7 +4,7 @@
 import { invoke } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
-import { state, notify, getInstance, escapeHtml } from '../state.js';
+import { state, notify, getInstance, escapeHtml, resolveTargetSafe } from '../state.js';
 import { showToast, tweenNumber } from '../motion.js';
 import {
   openAddAccountModal,
@@ -68,19 +68,23 @@ function renderAccountCard(acc, idx) {
 
   let previewHtml = '';
   if (inst && state.accountsView !== 'compact') {
-    if (preview && preview.startsWith('data:image')) {
-      previewHtml = `
-        <div class="acc-preview">
-          <img src="${preview}" alt="${escapeHtml(acc.username)} live preview" />
-          <div class="acc-preview-overlay">
-            <span class="badge badge-running mono">PID ${inst.pid}</span>
-            <span class="badge mono">${inst.ramMb || 0} MB</span>
-          </div>
-        </div>`;
+    if (inst.hidden) {
+      previewHtml = `<div class="acc-preview">${icon('eye-off', 16)} <span>${escapeHtml(t('accounts.previewHidden'))}</span></div>`;
     } else if (preview === 'MIN' || inst.minimized) {
       previewHtml = `<div class="acc-preview">${icon('minimize2', 16)} <span>${escapeHtml(t('accounts.previewMinimized'))}</span></div>`;
-    } else if (inst.hidden) {
-      previewHtml = `<div class="acc-preview">${icon('eye-off', 16)} <span>${escapeHtml(t('accounts.previewHidden'))}</span></div>`;
+    } else {
+      const hasImg = typeof preview === 'string' && preview.startsWith('data:image');
+      previewHtml = `
+        <div class="acc-preview">
+          <img class="acc-preview-img ${hasImg ? '' : 'hidden'}" src="${hasImg ? preview : ''}" alt="${escapeHtml(acc.username)} live preview" />
+          <div class="acc-preview-placeholder ${hasImg ? 'hidden' : ''}" style="display:flex;align-items:center;gap:6px;">
+            ${icon('monitor', 15)} <span>${escapeHtml(t('accounts.previewWaiting'))}</span>
+          </div>
+          <div class="acc-preview-overlay">
+            <span class="badge badge-running mono">PID ${inst.pid}</span>
+            <span class="badge mono" data-inst-preview-ram="${escapeHtml(acc.id)}">${inst.ramMb || 0} MB</span>
+          </div>
+        </div>`;
     }
   }
 
@@ -89,14 +93,14 @@ function renderAccountCard(acc, idx) {
       <div class="account-head">
         ${state.multiSelectMode ? `<input type="checkbox" class="acc-check" data-select-acc="${escapeHtml(acc.id)}" ${isSelected ? 'checked' : ''} aria-label="Select ${escapeHtml(acc.username)}" />` : ''}
         <div class="acc-avatar-wrap">
-          ${acc.avatarUrl ? `<img src="${escapeHtml(acc.avatarUrl)}" alt="${escapeHtml(acc.username)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling?.classList.remove('hidden');" /><span class="hidden">${escapeHtml(initials)}</span>` : `<span>${escapeHtml(initials)}</span>`}
+          ${acc.avatarUrl ? `<img src="${escapeHtml(acc.avatarUrl)}" alt="${escapeHtml(acc.username)}" loading="lazy" referrerpolicy="no-referrer" data-fallback-next="1" /><span class="hidden">${escapeHtml(initials)}</span>` : `<span>${escapeHtml(initials)}</span>`}
           <span class="acc-status-ring ${statusRingCls}"></span>
         </div>
         <div class="acc-identity">
           <div class="acc-name" title="${escapeHtml(acc.displayName || acc.username)}">${escapeHtml(acc.username)}</div>
           <div class="acc-meta">
             <span class="mono">#${escapeHtml(acc.userId)}</span>
-            ${inst ? `<span class="mono">· ${inst.ramMb || 0}MB</span>` : ''}
+            ${inst ? `<span class="mono" data-inst-ram="${escapeHtml(acc.id)}">· ${inst.ramMb || 0}MB</span>` : ''}
           </div>
         </div>
         ${renderStatusBadge(inst)}
@@ -111,7 +115,7 @@ function renderAccountCard(acc, idx) {
         </span>
         ${
           inst
-            ? `<span class="badge ${inst.isForeground ? 'badge-running' : inst.cpuPriority === 'efficiency' ? 'badge-running' : ''}" title="${escapeHtml(inst.cpuPriority || 'normal')}">
+            ? `<span class="badge ${inst.isForeground || inst.cpuPriority === 'efficiency' ? 'badge-running' : ''}" data-inst-health="${escapeHtml(acc.id)}" title="${escapeHtml(inst.cpuPriority || 'normal')}">
                  ${inst.cpuPriority === 'efficiency' && !inst.isForeground ? icon('leaf', 11) + ' ' : ''}
                  ${escapeHtml(
                    inst.isForeground
@@ -358,6 +362,33 @@ export function renderAccountsTab(container) {
   }
 }
 
+export function patchAccountMetricsInPlace(deltas) {
+  if (!Array.isArray(deltas)) return;
+  for (const d of deltas) {
+    const id = d.accountId;
+    if (!id) continue;
+    const esc = CSS.escape(id);
+    const ramMb = d.ramMb ?? 0;
+    const ramEl = document.querySelector(`[data-inst-ram="${esc}"]`);
+    if (ramEl) ramEl.textContent = `· ${ramMb}MB`;
+    const prevRamEl = document.querySelector(`[data-inst-preview-ram="${esc}"]`);
+    if (prevRamEl) prevRamEl.textContent = `${ramMb} MB`;
+    const healthEl = document.querySelector(`[data-inst-health="${esc}"]`);
+    if (healthEl) {
+      const isFg = Boolean(d.isForeground);
+      const prio = d.cpuPriority || 'normal';
+      healthEl.title = prio;
+      healthEl.classList.toggle('badge-running', isFg || prio === 'efficiency');
+      const label = isFg
+        ? t('accounts.healthForeground')
+        : prio === 'efficiency'
+        ? t('accounts.healthEco', { ram: ramMb })
+        : t('accounts.healthBackground', { ram: ramMb });
+      healthEl.innerHTML = `${prio === 'efficiency' && !isFg ? icon('leaf', 11) + ' ' : ''}${escapeHtml(label)}`;
+    }
+  }
+}
+
 export function updateTelemetryDom(stats) {
   const cpuVal = document.getElementById('gauge-cpu-val');
   const cpuBar = document.getElementById('gauge-cpu-bar');
@@ -397,13 +428,9 @@ function bindAccountsEvents(container) {
   container.querySelector('#btn-apply-all-target')?.addEventListener('click', async () => {
     const raw = targetInput.value.trim();
     try {
-      let placeId = '';
-      let serverLink = '';
-      if (raw) {
-        const res = await invoke('games_resolve_target', { input: raw });
-        placeId = res?.placeId || (/^\d+$/.test(raw) ? raw : '');
-        serverLink = res?.serverLink || (/^https?:/i.test(raw) && !placeId ? raw : '');
-      }
+      const { placeId, serverLink } = await resolveTargetSafe(raw, invoke, () => {
+        showToast({ kind: 'warning', title: t('accounts.applyAll'), message: t('accounts.targetFallbackWarn') });
+      });
       state.accounts = await invoke('accounts_set_all_target', { placeId, serverLink });
       notify('accounts');
       showToast({ kind: 'success', title: t('accounts.applyAll'), message: serverLink ? 'VIP Link' : placeId || t('accounts.noTarget') });

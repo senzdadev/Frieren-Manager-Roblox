@@ -47,6 +47,49 @@ pub fn global_basic_settings_path() -> Option<PathBuf> {
     )
 }
 
+/// Returns GlobalBasicSettings_13.xml plus any variant (e.g. GlobalBasicSettings_13_VNG.xml)
+/// present in %LOCALAPPDATA%\Roblox so both Global and VNG clients receive FPS/graphics caps.
+pub fn global_basic_settings_paths() -> Vec<PathBuf> {
+    let Some(primary) = global_basic_settings_path() else {
+        return Vec::new();
+    };
+    let mut paths = vec![primary.clone()];
+    if let Some(dir) = primary.parent() {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p == primary || !p.is_file() {
+                    continue;
+                }
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.starts_with("globalbasicsettings_13") && name.ends_with(".xml") {
+                    paths.push(p);
+                }
+            }
+        }
+    }
+    paths
+}
+
+/// Clears Windows Read-Only attribute (if set by Bloxstrap/other tools) before writing XML.
+pub fn write_xml_writable(path: &std::path::Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create Roblox dir failed: {e}"))?;
+    }
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    fs::write(path, content).map_err(|e| format!("Write Roblox XML failed: {e}"))
+}
+
 pub fn client_app_settings_path(custom_install_path: &str) -> Option<PathBuf> {
     let dir = find_active_roblox_dir(custom_install_path)?;
     Some(dir.join("ClientSettings").join("ClientAppSettings.json"))
@@ -194,29 +237,29 @@ pub fn read_xml_tag_u32(xml: &str, tag_type: &str, name: &str) -> Option<u32> {
 }
 
 pub fn apply_graphics_xml(auto: bool, level: u32) -> Result<(), String> {
-    let Some(path) = global_basic_settings_path() else {
+    let paths = global_basic_settings_paths();
+    if paths.is_empty() {
         return Err("LOCALAPPDATA not available".to_string());
-    };
+    }
     let clamped = level.clamp(1, 21);
     let saved_quality = if auto { 0 } else { clamped };
-    let xml = if path.exists() {
-        fs::read_to_string(&path).map_err(|e| format!("Read Roblox XML failed: {e}"))?
-    } else {
-        default_global_settings_xml()
-    };
+    for path in paths {
+        let xml = if path.exists() {
+            fs::read_to_string(&path).map_err(|e| format!("Read Roblox XML failed: {e}"))?
+        } else {
+            default_global_settings_xml()
+        };
 
-    let patched = patch_xml_tag(&xml, "token", "SavedQualityLevel", &saved_quality.to_string());
-    let patched = patch_xml_tag(
-        &patched,
-        "int",
-        "GraphicsQualityLevel",
-        &clamped.to_string(),
-    );
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create Roblox dir failed: {e}"))?;
+        let patched = patch_xml_tag(&xml, "token", "SavedQualityLevel", &saved_quality.to_string());
+        let patched = patch_xml_tag(
+            &patched,
+            "int",
+            "GraphicsQualityLevel",
+            &clamped.to_string(),
+        );
+        write_xml_writable(&path, &patched)?;
     }
-    fs::write(&path, patched).map_err(|e| format!("Write Roblox XML failed: {e}"))
+    Ok(())
 }
 
 pub fn apply_fps_xml_and_fflags(
@@ -226,49 +269,53 @@ pub fn apply_fps_xml_and_fflags(
 ) -> Result<(), String> {
     let target = if unlimited { 9999 } else { cap.clamp(5, 240) };
 
-    if let Some(path) = global_basic_settings_path() {
+    for path in global_basic_settings_paths() {
         let xml = if path.exists() {
             fs::read_to_string(&path).unwrap_or_else(|_| default_global_settings_xml())
         } else {
             default_global_settings_xml()
         };
         let patched = patch_xml_tag(&xml, "int", "FramerateCap", &target.to_string());
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&path, patched).map_err(|e| format!("Write FramerateCap XML failed: {e}"))?;
+        write_xml_writable(&path, &patched)?;
     }
 
     // Mirror target FPS into ClientAppSettings.json if an active Roblox install exists
     if let Some(fflags_path) = client_app_settings_path(custom_install_path) {
         let mut flags = read_fflags_map(custom_install_path);
         flags.insert("DFIntTaskSchedulerTargetFps".to_string(), Value::from(target));
+        flags.insert(
+            "FFlagTaskSchedulerLimitTargetFpsTo2402".to_string(),
+            Value::from(false),
+        );
         write_fflags_to_path(&fflags_path, &flags)?;
     }
 
     Ok(())
 }
 
+pub fn enforce_fps_lock_guard_target(enabled: bool, unlimited: bool, cap: u32) -> bool {
+    if !enabled {
+        return false;
+    }
+    let desired = if unlimited { 9999 } else { cap.clamp(5, 240) };
+    let mut restored_any = false;
+    for path in global_basic_settings_paths() {
+        let Ok(xml) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if read_xml_tag_u32(&xml, "int", "FramerateCap") == Some(desired) {
+            continue;
+        }
+        let patched = patch_xml_tag(&xml, "int", "FramerateCap", &desired.to_string());
+        if write_xml_writable(&path, &patched).is_ok() {
+            restored_any = true;
+        }
+    }
+    restored_any
+}
+
 pub fn enforce_fps_lock_guard(settings: &AppSettings) -> bool {
-    if !settings.fps_lock_guard {
-        return false;
-    }
-    let Some(path) = global_basic_settings_path() else {
-        return false;
-    };
-    let Ok(xml) = fs::read_to_string(&path) else {
-        return false;
-    };
-    let desired = if settings.fps_unlimited {
-        9999
-    } else {
-        settings.fps_cap.clamp(5, 240)
-    };
-    if read_xml_tag_u32(&xml, "int", "FramerateCap") == Some(desired) {
-        return false;
-    }
-    let patched = patch_xml_tag(&xml, "int", "FramerateCap", &desired.to_string());
-    fs::write(&path, patched).is_ok()
+    enforce_fps_lock_guard_target(settings.fps_lock_guard, settings.fps_unlimited, settings.fps_cap)
 }
 
 pub fn read_fflags_map(custom_install_path: &str) -> Map<String, Value> {
@@ -408,5 +455,24 @@ mod tests {
         assert_eq!(clean.len(), 2);
         assert_eq!(clean["DFIntTaskSchedulerTargetFps"], Value::from(144));
         assert_eq!(clean["FFlagDisablePostFx"], Value::from(true));
+    }
+
+    #[test]
+    fn write_xml_writable_clears_readonly_attribute() {
+        let tmp = std::env::temp_dir().join(format!(
+            "frieren_ro_xml_test_{}.xml",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let xml = default_global_settings_xml();
+        fs::write(&tmp, &xml).expect("seed xml");
+        let mut perms = fs::metadata(&tmp).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&tmp, perms).expect("set readonly");
+
+        let patched = patch_xml_tag(&xml, "int", "FramerateCap", "60");
+        write_xml_writable(&tmp, &patched).expect("write clears readonly");
+        let after = fs::read_to_string(&tmp).expect("read back");
+        assert_eq!(read_xml_tag_u32(&after, "int", "FramerateCap"), Some(60));
+        let _ = fs::remove_file(&tmp);
     }
 }

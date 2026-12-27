@@ -10,9 +10,50 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
+
+/// Canonicalize window mode strings across Frontend, Rust, and C# Helper.
+/// Maps legacy aliases ("minimized" -> "min", "hidden" -> "hide").
+pub fn normalize_window_mode(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "min" | "minimized" => "min",
+        "hide" | "hidden" => "hide",
+        "small" => "small",
+        _ => "normal",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfModeSnapshot {
+    pub anti_overload_mode: bool,
+    pub efficiency_mode: bool,
+    pub fps_unlimited: bool,
+    pub fps_cap: u32,
+    pub graphics_auto: bool,
+    pub graphics_level: u32,
+    pub master_volume: u32,
+    pub default_window_mode: String,
+    pub eco_target_ram_mb: u32,
+    pub eco_ram_trim_sec: u32,
+    pub auto_ram_trim: bool,
+    pub background_cpu_mode: String,
+    pub cpu_affinity_reserve_cores: bool,
+    #[serde(default)]
+    pub prior_fflags: HashMap<String, Option<serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceMetricDelta {
+    pub account_id: String,
+    pub pid: u32,
+    pub ram_mb: u64,
+    pub is_foreground: bool,
+    pub cpu_priority: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +301,9 @@ pub struct AppSettings {
     pub ram_lock_enabled: bool,
     #[serde(default = "default_ram_lock_mb")]
     pub ram_lock_mb: u32,
+    // V6 Snapshot for clean restore when toggling Headless / Anti-Overload OFF
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perf_mode_snapshot: Option<PerfModeSnapshot>,
 }
 
 impl Default for AppSettings {
@@ -325,6 +369,7 @@ impl Default for AppSettings {
             custom_wallpaper_data: String::new(),
             ram_lock_enabled: false,
             ram_lock_mb: default_ram_lock_mb(),
+            perf_mode_snapshot: None,
         }
     }
 }
@@ -385,6 +430,7 @@ pub struct VaultRuntime {
     pub key: Option<[u8; 32]>,
     pub salt_b64: Option<String>,
     pub wrapped_key_b64: Option<String>,
+    pub load_error: Option<String>,
 }
 
 impl Default for VaultRuntime {
@@ -396,6 +442,7 @@ impl Default for VaultRuntime {
             key: None,
             salt_b64: None,
             wrapped_key_b64: None,
+            load_error: None,
         }
     }
 }
@@ -413,10 +460,14 @@ pub struct AppState {
     pub sampler: Mutex<CpuGpuSampler>,
     pub app_handle: RwLock<Option<AppHandle>>,
     pub intentional_stops: Mutex<HashSet<String>>,
-    pub relaunch_cooldown: Mutex<HashMap<String, i64>>,
+    pub account_generations: Mutex<HashMap<String, u64>>,
     pub relaunch_history: Mutex<HashMap<String, Vec<i64>>>,
     pub crash_stats: Mutex<HashMap<String, (u32, u32, String)>>,
     pub browser_login_cancel: Arc<AtomicBool>,
+    pub login_window_seq: AtomicU64,
+    pub active_login_label: Mutex<Option<String>>,
+    pub last_launched_fps: Mutex<Option<(bool, u32)>>,
+    pub launch_mutex: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -445,11 +496,30 @@ impl AppState {
             sampler: Mutex::new(CpuGpuSampler::new()),
             app_handle: RwLock::new(None),
             intentional_stops: Mutex::new(HashSet::new()),
-            relaunch_cooldown: Mutex::new(HashMap::new()),
+            account_generations: Mutex::new(HashMap::new()),
             relaunch_history: Mutex::new(HashMap::new()),
             crash_stats: Mutex::new(HashMap::new()),
             browser_login_cancel: Arc::new(AtomicBool::new(false)),
+            login_window_seq: AtomicU64::new(0),
+            active_login_label: Mutex::new(None),
+            last_launched_fps: Mutex::new(None),
+            launch_mutex: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub fn bump_account_generation(&self, account_id: &str) -> u64 {
+        let mut map = self.account_generations.lock();
+        let next = map.get(account_id).copied().unwrap_or(0).wrapping_add(1);
+        map.insert(account_id.to_string(), next);
+        next
+    }
+
+    pub fn account_generation(&self, account_id: &str) -> u64 {
+        self.account_generations
+            .lock()
+            .get(account_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_app_handle(&self, handle: AppHandle) {
@@ -489,6 +559,24 @@ impl AppState {
         let list: Vec<RunningInstance> = self.instances.read().values().cloned().collect();
         if let Some(handle) = self.app_handle.read().as_ref() {
             let _ = handle.emit("instances-updated", &list);
+        }
+    }
+
+    pub fn emit_instance_metrics(&self) {
+        let deltas: Vec<InstanceMetricDelta> = self
+            .instances
+            .read()
+            .values()
+            .map(|i| InstanceMetricDelta {
+                account_id: i.account_id.clone(),
+                pid: i.pid,
+                ram_mb: i.ram_mb,
+                is_foreground: i.is_foreground,
+                cpu_priority: i.cpu_priority.clone(),
+            })
+            .collect();
+        if let Some(handle) = self.app_handle.read().as_ref() {
+            let _ = handle.emit("instances-metrics", &deltas);
         }
     }
 
@@ -627,5 +715,17 @@ mod tests {
         assert_eq!(s.custom_wallpaper_data, "");
         assert!(!s.ram_lock_enabled);
         assert_eq!(s.ram_lock_mb, 200);
+    }
+
+    #[test]
+    fn normalizes_window_mode_aliases() {
+        assert_eq!(normalize_window_mode("normal"), "normal");
+        assert_eq!(normalize_window_mode("small"), "small");
+        assert_eq!(normalize_window_mode("min"), "min");
+        assert_eq!(normalize_window_mode("minimized"), "min");
+        assert_eq!(normalize_window_mode("MINIMIZED"), "min");
+        assert_eq!(normalize_window_mode("hide"), "hide");
+        assert_eq!(normalize_window_mode("hidden"), "hide");
+        assert_eq!(normalize_window_mode("unknown"), "normal");
     }
 }

@@ -12,8 +12,47 @@ use serde::{Deserialize, Serialize};
 use crate::governor;
 use crate::mixer;
 use crate::roblox_api::{self, urlencoding_simple};
-use crate::state::{AppState, RunningInstance};
+use crate::state::{normalize_window_mode, AppState, RunningInstance};
 use crate::sysstats;
+
+/// Selects the newly spawned Roblox PID cleanly by excluding already-known/tracked PIDs
+/// and preferring the candidate whose creation time is closest to `spawn_time_100ns`
+/// (within a 2-second grace window prior to spawn).
+pub fn select_spawned_pid(
+    direct_pid: u32,
+    after_pids: &[u32],
+    excluded_pids: &HashSet<u32>,
+    spawn_time_100ns: u64,
+    creation_times: &[(u32, u64)],
+) -> u32 {
+    if after_pids.contains(&direct_pid) && !excluded_pids.contains(&direct_pid) {
+        return direct_pid;
+    }
+
+    let new_candidates: Vec<u32> = after_pids
+        .iter()
+        .copied()
+        .filter(|p| !excluded_pids.contains(p))
+        .collect();
+    if new_candidates.is_empty() {
+        return direct_pid;
+    }
+
+    let min_creation = spawn_time_100ns.saturating_sub(20_000_000); // 2 seconds in 100ns ticks
+    let best_by_time = new_candidates
+        .iter()
+        .filter_map(|&pid| {
+            creation_times
+                .iter()
+                .find(|&&(p, _)| p == pid)
+                .map(|&(_, ct)| (pid, ct))
+        })
+        .filter(|&(_, ct)| ct >= min_creation)
+        .min_by_key(|&(_, ct)| ct.abs_diff(spawn_time_100ns))
+        .map(|(pid, _)| pid);
+
+    best_by_time.unwrap_or(new_candidates[0])
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,31 +286,6 @@ pub async fn launch_account(
         return Err("No Place ID or Server Link configured for this account".to_string());
     }
 
-    // Apply per-account graphics/FPS overrides right before spawning if set
-    if let Some(gfx) = account.graphics_level {
-        let _ = mixer::apply_graphics_xml(false, gfx);
-    }
-    if let Some(fps) = account.fps_cap {
-        let _ = mixer::apply_fps_xml_and_fflags(false, fps, &settings.custom_install_path);
-    }
-
-    // Prepare multi-instance mutex, singleton handle cleanup & sign-in lock
-    if state.helper.is_ready() {
-        if settings.multi_instance {
-            let _ = state.helper.set_mutex("on").await;
-            let tracked_pids: Vec<u32> = state
-                .instances
-                .read()
-                .values()
-                .map(|i| i.pid)
-                .collect();
-            let _ = state.helper.close_handles(&tracked_pids).await;
-        }
-        if settings.sign_in_lock {
-            let _ = state.helper.set_signin_lock(true).await;
-        }
-    }
-
     state.push_log(
         "LAUNCH",
         "info",
@@ -284,40 +298,96 @@ pub async fn launch_account(
     let tracker_id: u64 = rand::thread_rng().gen_range(100_000_000_000..999_999_999_999);
     let uri = build_launch_uri(&ticket, &place_id, &server_link, &job_id, now_ms, tracker_id);
 
-    let before_pids: HashSet<u32> = if state.helper.is_ready() {
-        state
-            .helper
-            .pids()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
-    } else {
-        HashSet::new()
-    };
+    // Serialize global Roblox config writes + spawn + PID discovery to prevent batch race conditions
+    let pid = {
+        let _launch_guard = state.launch_mutex.lock().await;
 
-    let child = Command::new(&exe_path)
-        .arg(&uri)
-        .spawn()
-        .map_err(|e| format!("Failed to launch RobloxPlayerBeta.exe: {e}"))?;
+        if let Some(existing) = state.instances.read().get(account_id).cloned() {
+            return Ok(existing);
+        }
 
-    let mut pid = child.id();
+        // Apply effective graphics & FPS right before spawning (per-account override or global setting)
+        if let Some(gfx) = account.graphics_level {
+            let _ = mixer::apply_graphics_xml(false, gfx);
+        } else {
+            let _ = mixer::apply_graphics_xml(settings.graphics_auto, settings.graphics_level);
+        }
+        let (eff_unlimited, eff_fps) = match account.fps_cap {
+            Some(fps) => (false, fps.clamp(5, 240)),
+            None => (settings.fps_unlimited, settings.fps_cap.clamp(5, 240)),
+        };
+        *state.last_launched_fps.lock() = Some((eff_unlimited, eff_fps));
+        if let Err(err) =
+            mixer::apply_fps_xml_and_fflags(eff_unlimited, eff_fps, &settings.custom_install_path)
+        {
+            state.push_log(
+                "MIXER",
+                "warn",
+                format!("Failed to write FPS cap ({eff_fps}): {err}"),
+                "",
+            );
+        }
 
-    // Wait briefly in case Roblox spawns a secondary client process
-    if state.helper.is_ready() {
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            if let Ok(after) = state.helper.pids().await {
-                if after.contains(&pid) {
-                    break;
-                }
-                if let Some(&new_pid) = after.iter().find(|p| !before_pids.contains(p)) {
-                    pid = new_pid;
-                    break;
+        // Prepare multi-instance mutex, singleton handle cleanup & sign-in lock
+        let tracked_pids: Vec<u32> = state.instances.read().values().map(|i| i.pid).collect();
+        if state.helper.is_ready() {
+            if settings.multi_instance {
+                let _ = state.helper.set_mutex("on").await;
+                let _ = state.helper.close_handles(&tracked_pids).await;
+            }
+            if settings.sign_in_lock {
+                let _ = state.helper.set_signin_lock(true).await;
+            }
+        }
+
+        let mut excluded_pids: HashSet<u32> = tracked_pids.into_iter().collect();
+        if state.helper.is_ready() {
+            if let Ok(before) = state.helper.pids().await {
+                excluded_pids.extend(before);
+            }
+        }
+
+        let spawn_time_100ns = sysstats::now_filetime_100ns();
+        let child = Command::new(&exe_path)
+            .arg(&uri)
+            .spawn()
+            .map_err(|e| format!("Failed to launch RobloxPlayerBeta.exe: {e}"))?;
+
+        let direct_pid = child.id();
+        let mut resolved_pid = direct_pid;
+
+        // Wait briefly in case Roblox spawns a secondary client process
+        if state.helper.is_ready() {
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if let Ok(after) = state.helper.pids().await {
+                    if after.contains(&direct_pid) && !excluded_pids.contains(&direct_pid) {
+                        resolved_pid = direct_pid;
+                        break;
+                    }
+                    if after.iter().any(|p| !excluded_pids.contains(p)) {
+                        let creation_times: Vec<(u32, u64)> = after
+                            .iter()
+                            .filter(|p| !excluded_pids.contains(p))
+                            .filter_map(|&p| {
+                                sysstats::process_creation_time_100ns(p).map(|ct| (p, ct))
+                            })
+                            .collect();
+                        resolved_pid = select_spawned_pid(
+                            direct_pid,
+                            &after,
+                            &excluded_pids,
+                            spawn_time_100ns,
+                            &creation_times,
+                        );
+                        break;
+                    }
                 }
             }
         }
-    }
+
+        resolved_pid
+    };
 
     // Immediately lock working-set RAM from launch (400 MB boot ceiling / Headless cap)
     if settings.ram_lock_enabled || settings.headless_mode {
@@ -351,6 +421,7 @@ pub async fn launch_account(
         cpu_priority: account.cpu_priority.clone(),
     };
 
+    state.bump_account_generation(&account.id);
     state.intentional_stops.lock().remove(&account.id);
     state
         .instances
@@ -369,10 +440,11 @@ pub async fn launch_account(
     let st = Arc::clone(state);
     let acc_id = account.id.clone();
     let cpu_prio = account.cpu_priority.clone();
-    let win_mode = if account.window_mode != "normal" {
-        account.window_mode.clone()
+    let acc_mode = normalize_window_mode(&account.window_mode);
+    let win_mode = if acc_mode != "normal" {
+        acc_mode.to_string()
     } else {
-        settings.default_window_mode.clone()
+        normalize_window_mode(&settings.default_window_mode).to_string()
     };
     let acc_ram_limit = account.ram_limit_mb;
     tokio::spawn(async move {
@@ -573,5 +645,20 @@ mod tests {
         );
         assert!(resolved.contains("placeId%3D2753915549"));
         assert!(resolved.contains("code%3Dabc123def"));
+    }
+
+    #[test]
+    fn selects_spawned_pid_excluding_tracked_and_matching_creation_time() {
+        let excluded: HashSet<u32> = [100, 200].into_iter().collect();
+        let spawn_t = 1_000_000_000u64;
+        // Direct PID not in after_pids; PID 300 is old (external), PID 400 was spawned right at spawn_t
+        let after = [100, 200, 300, 400];
+        let times = [(300, spawn_t - 500_000_000), (400, spawn_t + 2_000_000)];
+        let picked = select_spawned_pid(999, &after, &excluded, spawn_t, &times);
+        assert_eq!(picked, 400);
+
+        // When direct PID is present and not excluded, prefer it directly
+        let picked_direct = select_spawned_pid(400, &after, &excluded, spawn_t, &times);
+        assert_eq!(picked_direct, 400);
     }
 }

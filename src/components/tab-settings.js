@@ -4,7 +4,7 @@
 import { invoke } from '../api.js';
 import { icon } from '../icons.js';
 import { t, setLang } from '../i18n.js';
-import { state, notify, escapeHtml } from '../state.js';
+import { state, notify, escapeHtml, normalizeWindowMode } from '../state.js';
 import { showToast, moveSubtabPill, syncAllSliders, syncSliderFill, applyMotionSettings, manaEngine } from '../motion.js';
 import { openPasswordModal, openBackupModal, openConfirm } from './modals.js';
 
@@ -152,12 +152,13 @@ function renderGeneralPane(s) {
       ${renderToggleRow('hideToTray', t('settings.hideToTray'), t('settings.hideToTrayDesc'), s.hideToTray)}
       ${renderToggleRow('multiInstance', t('settings.multiInstance'), t('settings.multiInstanceDesc'), s.multiInstance)}
       ${renderToggleRow('signInLock', t('settings.signInLock'), t('settings.signInLockDesc'), s.signInLock)}
-      <div class="setting-row" data-search-text="quit exit thoát ứng dụng">
+      <div class="setting-row" data-search-text="quit exit update cập nhật thoát ứng dụng">
         <div class="setting-info">
           <div class="setting-label">Frieren Manager</div>
-          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.0')}</div>
+          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.1')}</div>
         </div>
-        <div class="setting-control">
+        <div class="setting-control" style="gap:8px;">
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-check-update">${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}</button>
           <button type="button" class="btn btn-xs btn-danger" id="btn-quit-app">${icon('power', 13)} ${escapeHtml(t('settings.quitApp'))}</button>
         </div>
       </div>
@@ -358,12 +359,15 @@ function renderPerformancePane(s) {
       <div class="setting-row" data-search-text="${escapeHtml(t('settings.defaultWindowMode').toLowerCase())}">
         <div class="setting-info"><div class="setting-label">${escapeHtml(t('settings.defaultWindowMode'))}</div></div>
         <div class="setting-control" style="width:180px;">
-          <select class="select" data-setting-select="defaultWindowMode">
-            <option value="normal" ${s.defaultWindowMode === 'normal' ? 'selected' : ''}>${escapeHtml(t('settings.winNormal'))}</option>
-            <option value="small" ${s.defaultWindowMode === 'small' ? 'selected' : ''}>${escapeHtml(t('settings.winSmall'))}</option>
-            <option value="minimized" ${s.defaultWindowMode === 'minimized' ? 'selected' : ''}>${escapeHtml(t('settings.winMinimized'))}</option>
-            <option value="hidden" ${s.defaultWindowMode === 'hidden' ? 'selected' : ''}>${escapeHtml(t('settings.winHidden'))}</option>
-          </select>
+          ${(() => {
+            const wm = normalizeWindowMode(s.defaultWindowMode);
+            return `<select class="select" data-setting-select="defaultWindowMode">
+              <option value="normal" ${wm === 'normal' ? 'selected' : ''}>${escapeHtml(t('settings.winNormal'))}</option>
+              <option value="small" ${wm === 'small' ? 'selected' : ''}>${escapeHtml(t('settings.winSmall'))}</option>
+              <option value="min" ${wm === 'min' ? 'selected' : ''}>${escapeHtml(t('settings.winMinimized'))}</option>
+              <option value="hide" ${wm === 'hide' ? 'selected' : ''}>${escapeHtml(t('settings.winHidden'))}</option>
+            </select>`;
+          })()}
         </div>
       </div>
     </div>
@@ -883,7 +887,42 @@ function bindSettingsEvents(container) {
     )
   );
 
-  // Roblox pane actions
+  // App update & quit actions
+  container.querySelector('#btn-check-update')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.readyVer) {
+      btn.disabled = true;
+      btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.installingUpdate'))}`;
+      try {
+        await invoke('app_install_update');
+      } catch (err) {
+        showToast({ kind: 'error', title: t('settings.checkUpdate'), message: String(err?.message || err) });
+        btn.disabled = false;
+        btn.innerHTML = `${icon('download', 13)} ${escapeHtml(t('settings.installUpdateNow', { ver: btn.dataset.readyVer }))}`;
+      }
+      return;
+    }
+    btn.disabled = true;
+    btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkingUpdate'))}`;
+    try {
+      const res = await invoke('app_check_update');
+      if (res?.available && res.latestVersion) {
+        btn.dataset.readyVer = res.latestVersion;
+        btn.classList.remove('btn-secondary');
+        btn.classList.add('btn-primary');
+        btn.innerHTML = `${icon('download', 13)} ${escapeHtml(t('settings.installUpdateNow', { ver: res.latestVersion }))}`;
+        showToast({ kind: 'gold', title: t('settings.updateAvailableTitle', { ver: res.latestVersion }), message: res.notes || t('settings.updateAvailableDesc'), duration: 6000 });
+      } else {
+        btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
+        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.1'})` });
+      }
+    } catch (err) {
+      btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
+      showToast({ kind: 'warning', title: t('settings.checkUpdate'), message: String(err?.message || err) });
+    } finally {
+      btn.disabled = false;
+    }
+  });
   container.querySelector('#btn-quit-app')?.addEventListener('click', () => invoke('quit_app'));
   container.querySelector('#btn-rescan-installs')?.addEventListener('click', async () => {
     state.installs = (await invoke('roblox_list_installs')) || [];

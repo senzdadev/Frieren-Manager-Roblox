@@ -7,6 +7,7 @@ use chrono::Utc;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 use uuid::Uuid;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -19,8 +20,8 @@ use crate::launcher::{self, RobloxInstall};
 use crate::mixer::{self, FFlagsResponse, MixerSnapshot};
 use crate::roblox_api::{self, GameItem, ResolvedTarget, ServerListResponse, ValidatedAccount};
 use crate::state::{
-    AccountGroup, AccountPublic, AppSettings, AppState, CropRegion, LogEntry, RunningInstance,
-    StoredAccount, SystemStats, APP_NAME, APP_VERSION,
+    normalize_window_mode, AccountGroup, AccountPublic, AppSettings, AppState, CropRegion,
+    LogEntry, RunningInstance, StoredAccount, SystemStats, APP_NAME, APP_VERSION,
 };
 use crate::storage;
 use crate::sysstats::{self, RamCacheClearResponse};
@@ -42,6 +43,7 @@ pub struct EncStatusResponse {
     pub locked: bool,
     pub has_password: bool,
     pub algorithm: String,
+    pub load_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -171,6 +173,67 @@ pub fn window_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResponse {
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[tauri::command]
+pub async fn app_check_update(app: AppHandle) -> Result<UpdateCheckResponse, String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater unavailable: {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(UpdateCheckResponse {
+            available: true,
+            current_version: APP_VERSION.to_string(),
+            latest_version: Some(update.version),
+            notes: update.body,
+        }),
+        Ok(None) => Ok(UpdateCheckResponse {
+            available: false,
+            current_version: APP_VERSION.to_string(),
+            latest_version: None,
+            notes: None,
+        }),
+        Err(e) => Err(format!("Update check failed: {e}")),
+    }
+}
+
+#[tauri::command]
+pub async fn app_install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater unavailable: {e}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?
+    else {
+        return Err("Already on the latest version".to_string());
+    };
+
+    state.push_log(
+        "SYSTEM",
+        "info",
+        format!("Downloading & installing update v{}", update.version),
+        "",
+    );
+    state.helper.shutdown_sync();
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("Install update failed: {e}"))?;
+    app.restart();
+}
+
 #[tauri::command]
 pub fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) {
     state.push_log("SYSTEM", "info", "Shutting down Frieren Manager", "");
@@ -221,6 +284,7 @@ pub fn enc_status(state: State<'_, Arc<AppState>>) -> EncStatusResponse {
         locked: v.locked,
         has_password: v.has_password,
         algorithm: v.algorithm.clone(),
+        load_error: v.load_error.clone(),
     }
 }
 
@@ -309,9 +373,25 @@ pub fn enc_set_password(
 }
 
 #[tauri::command]
-pub fn backup_export(state: State<'_, Arc<AppState>>) -> Result<String, String> {
-    let bundle = storage::export_encrypted_backup(&state)?;
-    state.push_log("ENC", "info", "Exported encrypted backup bundle", "");
+pub fn backup_export(
+    state: State<'_, Arc<AppState>>,
+    password: Option<String>,
+) -> Result<String, String> {
+    let has_pw = password
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let bundle = storage::export_encrypted_backup(&state, password.as_deref())?;
+    state.push_log(
+        "ENC",
+        "info",
+        if has_pw {
+            "Exported portable password-encrypted backup bundle"
+        } else {
+            "Exported DPAPI-encrypted backup bundle"
+        },
+        "",
+    );
     Ok(bundle)
 }
 
@@ -319,12 +399,13 @@ pub fn backup_export(state: State<'_, Arc<AppState>>) -> Result<String, String> 
 pub fn backup_import(
     state: State<'_, Arc<AppState>>,
     payload: String,
+    password: Option<String>,
 ) -> Result<ImportedResponse, String> {
-    let imported = storage::import_encrypted_backup(&state, &payload)?;
+    let imported = storage::import_encrypted_backup(&state, &payload, password.as_deref())?;
     state.push_log(
         "ENC",
         "info",
-        format!("Imported {imported} account(s) from backup"),
+        format!("Imported {imported} account(s) + settings from backup"),
         "",
     );
     Ok(ImportedResponse { imported })
@@ -356,8 +437,10 @@ pub async fn settings_save(
             base.insert(k, v);
         }
     }
-    let next: AppSettings = serde_json::from_value(current_val)
+    let mut next: AppSettings = serde_json::from_value(current_val)
         .map_err(|e| format!("Invalid settings patch: {e}"))?;
+    next.default_window_mode = normalize_window_mode(&next.default_window_mode).to_string();
+    next.ram_lock_mb = next.ram_lock_mb.clamp(200, 400);
 
     storage::save_settings(&next)?;
     *state.settings.write() = next.clone();
@@ -638,6 +721,7 @@ pub fn accounts_update(
         next.id = orig_id;
         next.user_id = orig_user_id;
         next.created_at = orig_created;
+        next.window_mode = normalize_window_mode(&next.window_mode).to_string();
         if next.cookie.trim().is_empty() {
             next.cookie = orig_cookie;
         }
@@ -647,6 +731,12 @@ pub fn accounts_update(
     };
 
     storage::persist_accounts(&state)?;
+    if let Some(fps) = updated_pub.fps_cap {
+        let clamped = fps.clamp(5, 240);
+        let custom = state.settings.read().custom_install_path.clone();
+        *state.last_launched_fps.lock() = Some((false, clamped));
+        let _ = mixer::apply_fps_xml_and_fflags(false, clamped, &custom);
+    }
     Ok(updated_pub)
 }
 
@@ -824,8 +914,10 @@ pub fn groups_stop(
 
     let mut stopped = 0usize;
     for aid in &group.account_ids {
+        state.bump_account_generation(aid);
         state.intentional_stops.lock().insert(aid.clone());
-        if let Some(inst) = state.instances.write().remove(aid) {
+        let removed = state.instances.write().remove(aid);
+        if let Some(inst) = removed {
             if sysstats::terminate_process(inst.pid) {
                 stopped += 1;
             }
@@ -882,14 +974,28 @@ pub async fn roblox_launch_many(
     Ok(QueuedResponse { queued })
 }
 
+pub fn stop_one_instance(state: &Arc<AppState>, account_id: &str) -> Option<u32> {
+    state.bump_account_generation(account_id);
+    state.intentional_stops.lock().insert(account_id.to_string());
+    // Drop the instances write guard BEFORE emitting/logging — emit_instances() acquires instances.read()!
+    let removed = state.instances.write().remove(account_id);
+    if let Some(inst) = removed {
+        let _ = sysstats::terminate_process(inst.pid);
+        state.push_log(
+            "LAUNCH",
+            "info",
+            format!("Stopped instance PID {}", inst.pid),
+            format!("accountId={account_id}"),
+        );
+        state.emit_instances();
+        return Some(inst.pid);
+    }
+    None
+}
+
 #[tauri::command]
 pub fn roblox_stop_one(state: State<'_, Arc<AppState>>, account_id: String) -> Result<(), String> {
-    state.intentional_stops.lock().insert(account_id.clone());
-    if let Some(inst) = state.instances.write().remove(&account_id) {
-        let _ = sysstats::terminate_process(inst.pid);
-        state.push_log("LAUNCH", "info", format!("Stopped instance PID {}", inst.pid), format!("accountId={account_id}"));
-        state.emit_instances();
-    }
+    let _ = stop_one_instance(&state, &account_id);
     Ok(())
 }
 
@@ -902,6 +1008,7 @@ pub async fn roblox_kill_all(state: State<'_, Arc<AppState>>) -> Result<KilledRe
         let mut instances = state.instances.write();
         let mut stops = state.intentional_stops.lock();
         for (aid, inst) in instances.drain() {
+            state.bump_account_generation(&aid);
             stops.insert(aid);
             if sysstats::terminate_process(inst.pid) {
                 killed += 1;
@@ -947,7 +1054,12 @@ pub async fn roblox_window_action(
         .await?;
 
     if ok {
-        let act = action.trim().to_ascii_lowercase();
+        let act = match action.trim().to_ascii_lowercase().as_str() {
+            "minimized" => "min",
+            "hidden" => "hide",
+            other => other,
+        }
+        .to_string();
         if let Some(inst) = state.instances.write().get_mut(&account_id) {
             match act.as_str() {
                 "hide" => {
@@ -1179,6 +1291,7 @@ pub fn mixer_apply_fps(
     let clamped = cap.clamp(5, 240);
     let custom = state.settings.read().custom_install_path.clone();
     mixer::apply_fps_xml_and_fflags(unlimited, clamped, &custom)?;
+    *state.last_launched_fps.lock() = Some((unlimited, clamped));
     {
         let mut s = state.settings.write();
         s.fps_unlimited = unlimited;
@@ -1428,4 +1541,43 @@ pub async fn roblox_relaunch(
     account_id: String,
 ) -> Result<RunningInstance, String> {
     launcher::relaunch_account(&state, &account_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AppSettings, VaultRuntime};
+
+    #[test]
+    fn stop_one_instance_does_not_deadlock_on_emit() {
+        let state = Arc::new(AppState::new(
+            Vec::new(),
+            Vec::new(),
+            AppSettings::default(),
+            VaultRuntime::default(),
+        ));
+        state.instances.write().insert(
+            "acc-1".to_string(),
+            RunningInstance {
+                account_id: "acc-1".to_string(),
+                pid: 0, // non-existent PID, terminate_process returns false safely
+                started_at: 0,
+                hidden: false,
+                minimized: false,
+                ram_mb: 120,
+                status: "running".to_string(),
+                health: "healthy".to_string(),
+                crash_count: 0,
+                relaunch_count: 0,
+                last_crash_reason: String::new(),
+                is_foreground: true,
+                cpu_priority: "normal".to_string(),
+            },
+        );
+
+        let stopped_pid = stop_one_instance(&state, "acc-1");
+        assert_eq!(stopped_pid, Some(0));
+        assert!(state.instances.read().is_empty());
+        assert_eq!(state.account_generation("acc-1"), 1);
+    }
 }

@@ -355,12 +355,21 @@ async function mockInvoke(cmd, args = {}) {
   switch (cmd) {
     case 'app_info':
       return {
-        version: '1.0.0',
+        version: '1.0.1',
         name: 'Frieren Manager',
         platform: 'windows-demo',
         helperReady: true,
         mutexHeld: mockDB.settings.multiInstance,
       };
+    case 'app_check_update':
+      return {
+        available: false,
+        currentVersion: '1.0.1',
+        latestVersion: null,
+        notes: null,
+      };
+    case 'app_install_update':
+      return null;
     case 'window_minimize':
     case 'window_toggle_maximize':
     case 'window_close':
@@ -376,7 +385,7 @@ async function mockInvoke(cmd, args = {}) {
       return null;
 
     case 'enc_status':
-      return { locked: mockDB.enc.locked, hasPassword: mockDB.enc.hasPassword, algorithm: mockDB.enc.algorithm };
+      return { locked: mockDB.enc.locked, hasPassword: mockDB.enc.hasPassword, algorithm: mockDB.enc.algorithm, loadError: null };
     case 'enc_unlock': {
       const ok = !mockDB.enc.hasPassword || args.password === mockDB.enc.password;
       if (ok) {
@@ -390,11 +399,34 @@ async function mockInvoke(cmd, args = {}) {
       mockDB.enc.hasPassword = Boolean(args.password);
       pushMockLog('ENC', 'info', mockDB.enc.hasPassword ? 'App password enabled' : 'App password removed');
       return { ok: true };
-    case 'backup_export':
-      return JSON.stringify({ version: 1, encrypted: true, exportedAt: Date.now(), accounts: mockDB.accounts.length, payload: btoa(JSON.stringify({ accounts: mockDB.accounts, groups: mockDB.groups })) }, null, 2);
+    case 'backup_export': {
+      const pw = args.password ? String(args.password) : null;
+      return JSON.stringify(
+        {
+          version: 2,
+          mode: pw ? 'password' : 'dpapi',
+          pwHint: pw ? btoa(pw) : null,
+          exportedAt: Date.now(),
+          accounts: mockDB.accounts.length,
+          payload: btoa(unescape(encodeURIComponent(JSON.stringify({ accounts: mockDB.accounts, groups: mockDB.groups, settings: mockDB.settings })))),
+        },
+        null,
+        2
+      );
+    }
     case 'backup_import': {
       const parsed = JSON.parse(args.payload);
-      const count = parsed.accounts || 1;
+      if (parsed.mode === 'password') {
+        if (!args.password) throw new Error('BACKUP_PASSWORD_REQUIRED');
+        if (parsed.pwHint && btoa(String(args.password)) !== parsed.pwHint) throw new Error('Sai mật khẩu sao lưu');
+      }
+      if (parsed.payload) {
+        const inner = JSON.parse(decodeURIComponent(escape(atob(parsed.payload))));
+        if (Array.isArray(inner.accounts)) mockDB.accounts = inner.accounts;
+        if (Array.isArray(inner.groups)) mockDB.groups = inner.groups;
+        if (inner.settings && typeof inner.settings === 'object') mockDB.settings = { ...mockDB.settings, ...inner.settings };
+      }
+      const count = parsed.accounts || mockDB.accounts.length;
       pushMockLog('ENC', 'info', `Imported encrypted backup (${count} items)`);
       return { imported: count };
     }
@@ -522,12 +554,13 @@ async function mockInvoke(cmd, args = {}) {
       const existing = mockDB.instances.find((i) => i.accountId === args.accountId);
       if (existing) return { ...existing };
       const acc = mockDB.accounts.find((a) => a.id === args.accountId);
+      const winMode = acc?.windowMode === 'hidden' ? 'hide' : acc?.windowMode === 'minimized' ? 'min' : acc?.windowMode || 'normal';
       const inst = {
         accountId: args.accountId,
         pid: 15000 + Math.floor(Math.random() * 9000),
         startedAt: Math.floor(Date.now() / 1000),
-        hidden: acc?.windowMode === 'hidden',
-        minimized: acc?.windowMode === 'minimized',
+        hidden: winMode === 'hide',
+        minimized: winMode === 'hide' || winMode === 'min',
         ramMb: 380 + Math.floor(Math.random() * 140),
         status: 'running',
         health: 'healthy',
@@ -564,14 +597,21 @@ async function mockInvoke(cmd, args = {}) {
     case 'roblox_window_action': {
       const inst = mockDB.instances.find((i) => i.accountId === args.accountId);
       if (!inst) return false;
-      if (args.action === 'hide') inst.hidden = true;
-      if (args.action === 'show' || args.action === 'unhide' || args.action === 'focus') {
+      const act = args.action === 'hidden' ? 'hide' : args.action === 'minimized' ? 'min' : args.action;
+      if (act === 'hide') {
+        inst.hidden = true;
+        inst.minimized = true;
+      } else if (act === 'unhide') {
+        inst.hidden = false;
+        inst.minimized = true;
+      } else if (act === 'show' || act === 'focus') {
         inst.hidden = false;
         inst.minimized = false;
+      } else if (act === 'min') {
+        inst.minimized = true;
       }
-      if (args.action === 'min') inst.minimized = true;
       emitMock('instances-updated', [...mockDB.instances]);
-      pushMockLog('NATIVE', 'info', `Window action "${args.action}" -> pid=${inst.pid}`);
+      pushMockLog('NATIVE', 'info', `Window action "${act}" -> pid=${inst.pid}`);
       return true;
     }
     case 'roblox_tile': {

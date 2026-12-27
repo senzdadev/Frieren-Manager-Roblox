@@ -19,10 +19,10 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetSystemTimes, OpenProcess, ProcessPowerThrottling, SetPriorityClass,
-    SetProcessAffinityMask, SetProcessInformation, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
-    BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
-    NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    GetCurrentProcess, GetProcessTimes, GetSystemTimes, OpenProcess, ProcessPowerThrottling,
+    SetPriorityClass, SetProcessAffinityMask, SetProcessInformation, TerminateProcess,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
@@ -290,6 +290,35 @@ pub fn process_ram_mb(pid: u32) -> u64 {
             return 0;
         }
         (counters.WorkingSetSize as u64) / (1024 * 1024)
+    }
+}
+
+/// Returns process creation timestamp in Windows FILETIME 100-nanosecond ticks.
+pub fn process_creation_time_100ns(pid: u32) -> Option<u64> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = zeroed();
+        let mut exited: FILETIME = zeroed();
+        let mut kernel: FILETIME = zeroed();
+        let mut user: FILETIME = zeroed();
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+        Some(filetime_to_u64(created))
+    }
+}
+
+/// Current UTC wall time in Windows FILETIME 100-nanosecond ticks (since 1601-01-01).
+pub fn now_filetime_100ns() -> u64 {
+    const UNIX_TO_WIN_SECS: u64 = 11_644_473_600;
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() + UNIX_TO_WIN_SECS) * 10_000_000 + (d.subsec_nanos() as u64) / 100,
+        Err(_) => 0,
     }
 }
 

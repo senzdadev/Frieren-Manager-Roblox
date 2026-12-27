@@ -1,12 +1,101 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 use crate::mixer;
-use crate::state::{AppSettings, AppState};
+use crate::state::{normalize_window_mode, AppSettings, AppState, PerfModeSnapshot};
 use crate::storage;
 use crate::sysstats;
+
+const MANAGED_FFLAG_KEYS: &[&str] = &[
+    "FFlagDisablePostFx",
+    "FIntRenderShadowIntensity",
+    "DFFlagTextureQualityOverrideEnabled",
+    "DFIntTextureQualityOverride",
+    "FIntDebugForceMSAASamples",
+    "FFlagDebugSkyGray",
+    "DFFlagDebugPauseVoxelizer",
+    "FFlagRenderNoLowVRAMWarning",
+    "FFlagDebugDisableTelemetryEphemeralCounter",
+    "FFlagDebugDisableTelemetryPoint",
+    "DFIntTaskSchedulerTargetFps",
+];
+
+pub fn capture_perf_snapshot(
+    settings: &AppSettings,
+    current_fflags: &Map<String, Value>,
+) -> PerfModeSnapshot {
+    let mut prior_fflags = HashMap::new();
+    for &key in MANAGED_FFLAG_KEYS {
+        prior_fflags.insert(key.to_string(), current_fflags.get(key).cloned());
+    }
+    PerfModeSnapshot {
+        anti_overload_mode: settings.anti_overload_mode,
+        efficiency_mode: settings.efficiency_mode,
+        fps_unlimited: settings.fps_unlimited,
+        fps_cap: settings.fps_cap,
+        graphics_auto: settings.graphics_auto,
+        graphics_level: settings.graphics_level,
+        master_volume: settings.master_volume,
+        default_window_mode: normalize_window_mode(&settings.default_window_mode).to_string(),
+        eco_target_ram_mb: settings.eco_target_ram_mb,
+        eco_ram_trim_sec: settings.eco_ram_trim_sec,
+        auto_ram_trim: settings.auto_ram_trim,
+        background_cpu_mode: settings.background_cpu_mode.clone(),
+        cpu_affinity_reserve_cores: settings.cpu_affinity_reserve_cores,
+        prior_fflags,
+    }
+}
+
+pub fn restore_perf_snapshot(
+    settings: &mut AppSettings,
+    fflags: &mut Map<String, Value>,
+    snapshot: Option<PerfModeSnapshot>,
+) {
+    if let Some(snap) = snapshot {
+        settings.anti_overload_mode = snap.anti_overload_mode;
+        settings.efficiency_mode = snap.efficiency_mode;
+        settings.fps_unlimited = snap.fps_unlimited;
+        settings.fps_cap = snap.fps_cap.clamp(5, 240);
+        settings.graphics_auto = snap.graphics_auto;
+        settings.graphics_level = snap.graphics_level.clamp(1, 21);
+        settings.master_volume = snap.master_volume.min(100);
+        settings.default_window_mode = normalize_window_mode(&snap.default_window_mode).to_string();
+        settings.eco_target_ram_mb = snap.eco_target_ram_mb.clamp(40, 1024);
+        settings.eco_ram_trim_sec = snap.eco_ram_trim_sec.clamp(3, 300);
+        settings.auto_ram_trim = snap.auto_ram_trim;
+        settings.background_cpu_mode = snap.background_cpu_mode;
+        settings.cpu_affinity_reserve_cores = snap.cpu_affinity_reserve_cores;
+
+        for &key in MANAGED_FFLAG_KEYS {
+            match snap.prior_fflags.get(key).and_then(|v| v.as_ref()) {
+                Some(prev_val) => {
+                    fflags.insert(key.to_string(), prev_val.clone());
+                }
+                None => {
+                    fflags.remove(key);
+                }
+            }
+        }
+    } else {
+        settings.anti_overload_mode = false;
+        settings.efficiency_mode = false;
+        settings.fps_unlimited = false;
+        settings.fps_cap = 60;
+        settings.graphics_auto = true;
+        settings.graphics_level = 3;
+        settings.default_window_mode = "normal".to_string();
+        settings.eco_target_ram_mb = 185;
+        settings.eco_ram_trim_sec = 20;
+        settings.background_cpu_mode = "below_normal".to_string();
+        for &key in MANAGED_FFLAG_KEYS {
+            fflags.remove(key);
+        }
+    }
+    settings.headless_mode = false;
+}
 
 pub const RAM_LOCK_BOOT_GRACE_SEC: i64 = 35;
 pub const RAM_LOCK_MAX_MB: u32 = 400;
@@ -191,7 +280,7 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
             }
 
             if changed {
-                state.emit_instances();
+                state.emit_instance_metrics();
             }
         }
     });
@@ -201,17 +290,21 @@ pub async fn set_anti_overload_mode(
     state: &Arc<AppState>,
     enabled: bool,
 ) -> Result<AppSettings, String> {
-    let custom_path;
+    let custom_path = state.settings.read().custom_install_path.clone();
+    let existing_fflags = mixer::read_fflags_map(&custom_path);
     let farm_fps;
     let target_ram_mb;
+    let restored_fflags;
     let next_settings = {
         let mut s = state.settings.write();
-        s.anti_overload_mode = enabled;
-        custom_path = s.custom_install_path.clone();
         farm_fps = s.farm_fps_cap.clamp(5, 120);
         target_ram_mb = s.eco_target_ram_mb.clamp(40, 1024);
 
         if enabled {
+            if s.perf_mode_snapshot.is_none() {
+                s.perf_mode_snapshot = Some(capture_perf_snapshot(&s, &existing_fflags));
+            }
+            s.anti_overload_mode = true;
             s.graphics_auto = false;
             s.graphics_level = 1;
             s.fps_unlimited = false;
@@ -223,10 +316,13 @@ pub async fn set_anti_overload_mode(
             s.auto_ram_trim = true;
             s.background_cpu_mode = "efficiency".to_string();
             s.cpu_affinity_reserve_cores = true;
+            restored_fflags = None;
         } else {
-            s.efficiency_mode = false;
-            s.background_cpu_mode = "below_normal".to_string();
-            s.fps_cap = 60;
+            let snap = s.perf_mode_snapshot.take();
+            let mut fflags = existing_fflags.clone();
+            restore_perf_snapshot(&mut s, &mut fflags, snap);
+            s.anti_overload_mode = false;
+            restored_fflags = Some(fflags);
         }
         storage::save_settings(&s)?;
         s.clone()
@@ -234,7 +330,7 @@ pub async fn set_anti_overload_mode(
 
     if enabled {
         // Apply ultra-light GPU/VRAM FFlags + Graphics=1 + Farm FPS Cap
-        let mut flags: Map<String, Value> = mixer::read_fflags_map(&custom_path);
+        let mut flags = existing_fflags;
         flags.insert("FFlagDisablePostFx".into(), Value::from(true));
         flags.insert("FIntRenderShadowIntensity".into(), Value::from(0));
         flags.insert("DFFlagTextureQualityOverrideEnabled".into(), Value::from(true));
@@ -277,7 +373,7 @@ pub async fn set_anti_overload_mode(
                 }
             }
         }
-        state.emit_instances();
+        state.emit_instance_metrics();
         state.push_log(
             "SYSTEM",
             "info",
@@ -287,25 +383,77 @@ pub async fn set_anti_overload_mode(
     } else {
         let cores = sysstats::logical_cpu_count();
         let full_mask = sysstats::full_affinity_mask(cores);
-        let running: Vec<(String, u32, bool)> = state
+        let running: Vec<(String, u32, bool, bool)> = state
             .instances
             .read()
             .values()
-            .map(|i| (i.account_id.clone(), i.pid, i.is_foreground))
+            .map(|i| (i.account_id.clone(), i.pid, i.is_foreground, i.hidden))
             .collect();
-        for (aid, pid, is_fg) in running {
-            let target_prio = if is_fg { "normal" } else { "below_normal" };
+        let mut unhidden_any = false;
+        for (aid, pid, is_fg, was_hidden) in running {
+            if was_hidden && !next_settings.headless_mode && state.helper.is_ready() {
+                if state
+                    .helper
+                    .window_action(pid, "unhide", None, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    unhidden_any = true;
+                }
+            }
+            let target_prio = if is_fg {
+                "normal"
+            } else {
+                next_settings.background_cpu_mode.as_str()
+            };
             let _ = sysstats::set_process_efficiency_mode(pid, false);
             let _ = sysstats::set_process_priority(pid, target_prio);
             let _ = sysstats::set_process_affinity(pid, full_mask);
-            let _ = sysstats::clear_working_set_cap(pid);
+            if !next_settings.ram_lock_enabled {
+                let _ = sysstats::clear_working_set_cap(pid);
+            }
             if let Some(inst) = state.instances.write().get_mut(&aid) {
                 inst.cpu_priority = target_prio.to_string();
+                if was_hidden && !next_settings.headless_mode {
+                    inst.hidden = false;
+                    inst.minimized = true;
+                }
             }
         }
-        state.emit_instances();
-        let _ = mixer::apply_fps_xml_and_fflags(false, 60, &custom_path);
-        state.push_log("SYSTEM", "info", "Anti-Overload Mode disabled (restored 60 FPS / normal power)", "");
+        if next_settings.ram_lock_enabled {
+            let _ = apply_ram_caps_now(state);
+        }
+        if unhidden_any {
+            state.emit_instances();
+        } else {
+            state.emit_instance_metrics();
+        }
+        if let Some(fflags) = restored_fflags {
+            let _ = mixer::write_fflags_map(&custom_path, &fflags);
+        }
+        let _ = mixer::apply_graphics_xml(next_settings.graphics_auto, next_settings.graphics_level);
+        let _ = mixer::apply_fps_xml_and_fflags(
+            next_settings.fps_unlimited,
+            next_settings.fps_cap,
+            &custom_path,
+        );
+        if state.helper.is_ready() {
+            let _ = state.helper.set_volume(next_settings.master_volume).await;
+        }
+        state.push_log(
+            "SYSTEM",
+            "info",
+            format!(
+                "Anti-Overload Mode disabled (restored FPS={}, Graphics={})",
+                next_settings.fps_cap,
+                if next_settings.graphics_auto {
+                    "Auto".to_string()
+                } else {
+                    next_settings.graphics_level.to_string()
+                }
+            ),
+            "",
+        );
     }
 
     Ok(next_settings)
@@ -315,13 +463,17 @@ pub async fn set_headless_mode(
     state: &Arc<AppState>,
     enabled: bool,
 ) -> Result<AppSettings, String> {
-    let custom_path;
+    let custom_path = state.settings.read().custom_install_path.clone();
+    let existing_fflags = mixer::read_fflags_map(&custom_path);
+    let restored_fflags;
     let next_settings = {
         let mut s = state.settings.write();
-        s.headless_mode = enabled;
-        custom_path = s.custom_install_path.clone();
 
         if enabled {
+            if s.perf_mode_snapshot.is_none() {
+                s.perf_mode_snapshot = Some(capture_perf_snapshot(&s, &existing_fflags));
+            }
+            s.headless_mode = true;
             s.anti_overload_mode = true;
             s.efficiency_mode = true;
             s.adaptive_cpu = true;
@@ -338,17 +490,19 @@ pub async fn set_headless_mode(
             s.graphics_auto = false;
             s.graphics_level = 1;
             s.master_volume = 0;
+            restored_fflags = None;
         } else {
-            s.default_window_mode = "normal".to_string();
-            s.eco_target_ram_mb = 185;
-            s.eco_ram_trim_sec = 20;
+            let snap = s.perf_mode_snapshot.take();
+            let mut fflags = existing_fflags.clone();
+            restore_perf_snapshot(&mut s, &mut fflags, snap);
+            restored_fflags = Some(fflags);
         }
         storage::save_settings(&s)?;
         s.clone()
     };
 
     if enabled {
-        let mut flags: Map<String, Value> = mixer::read_fflags_map(&custom_path);
+        let mut flags = existing_fflags;
         flags.insert("FFlagDisablePostFx".into(), Value::from(true));
         flags.insert("FIntRenderShadowIntensity".into(), Value::from(0));
         flags.insert("DFFlagTextureQualityOverrideEnabled".into(), Value::from(true));
@@ -410,14 +564,16 @@ pub async fn set_headless_mode(
             "",
         );
     } else {
-        let running: Vec<(String, u32, bool)> = state
+        let cores = sysstats::logical_cpu_count();
+        let full_mask = sysstats::full_affinity_mask(cores);
+        let running: Vec<(String, u32, bool, bool)> = state
             .instances
             .read()
             .values()
-            .map(|i| (i.account_id.clone(), i.pid, i.hidden))
+            .map(|i| (i.account_id.clone(), i.pid, i.hidden, i.is_foreground))
             .collect();
         let mut unhidden = 0usize;
-        for (aid, pid, was_hidden) in running {
+        for (aid, pid, was_hidden, is_fg) in running {
             if was_hidden && state.helper.is_ready() {
                 if state
                     .helper
@@ -427,6 +583,16 @@ pub async fn set_headless_mode(
                 {
                     unhidden += 1;
                 }
+            }
+            let target_prio = if is_fg {
+                "normal"
+            } else {
+                next_settings.background_cpu_mode.as_str()
+            };
+            let _ = sysstats::set_process_efficiency_mode(pid, next_settings.efficiency_mode && !is_fg);
+            let _ = sysstats::set_process_priority(pid, target_prio);
+            if is_fg || !next_settings.cpu_affinity_reserve_cores {
+                let _ = sysstats::set_process_affinity(pid, full_mask);
             }
             if !next_settings.ram_lock_enabled {
                 let _ = sysstats::clear_working_set_cap(pid);
@@ -438,13 +604,34 @@ pub async fn set_headless_mode(
             }
             if let Some(inst) = state.instances.write().get_mut(&aid) {
                 inst.hidden = false;
+                inst.cpu_priority = target_prio.to_string();
             }
         }
         state.emit_instances();
+        if let Some(fflags) = restored_fflags {
+            let _ = mixer::write_fflags_map(&custom_path, &fflags);
+        }
+        let _ = mixer::apply_graphics_xml(next_settings.graphics_auto, next_settings.graphics_level);
+        let _ = mixer::apply_fps_xml_and_fflags(
+            next_settings.fps_unlimited,
+            next_settings.fps_cap,
+            &custom_path,
+        );
+        if state.helper.is_ready() {
+            let _ = state.helper.set_volume(next_settings.master_volume).await;
+        }
         state.push_log(
             "SYSTEM",
             "info",
-            format!("Headless Mode disabled (unhidden={unhidden}, restored 185MB/20s)"),
+            format!(
+                "Headless Mode disabled (unhidden={unhidden}, restored FPS={}, Graphics={})",
+                next_settings.fps_cap,
+                if next_settings.graphics_auto {
+                    "Auto".to_string()
+                } else {
+                    next_settings.graphics_level.to_string()
+                }
+            ),
             "",
         );
     }
@@ -493,5 +680,45 @@ mod tests {
         s.eco_target_ram_mb = 80;
         assert_eq!(effective_ram_cap_mb(&s, Some(250), true, 10), Some(80));
         assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(80));
+    }
+
+    #[test]
+    fn perf_snapshot_restores_settings_and_removes_injected_fflags() {
+        let mut s = AppSettings::default();
+        s.fps_cap = 144;
+        s.graphics_auto = false;
+        s.graphics_level = 7;
+        s.master_volume = 65;
+        s.default_window_mode = "small".to_string();
+
+        let mut flags = Map::new();
+        flags.insert("UserCustomFlag".into(), Value::from(true));
+        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(144));
+
+        let snap = capture_perf_snapshot(&s, &flags);
+
+        // Simulate Headless / Anti-Overload mutations
+        s.headless_mode = true;
+        s.anti_overload_mode = true;
+        s.fps_cap = 5;
+        s.graphics_level = 1;
+        s.master_volume = 0;
+        s.default_window_mode = "hide".to_string();
+        flags.insert("FFlagDebugSkyGray".into(), Value::from(true));
+        flags.insert("DFFlagDebugPauseVoxelizer".into(), Value::from(true));
+        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(5));
+
+        restore_perf_snapshot(&mut s, &mut flags, Some(snap));
+
+        assert!(!s.headless_mode);
+        assert!(!s.anti_overload_mode);
+        assert_eq!(s.fps_cap, 144);
+        assert_eq!(s.graphics_level, 7);
+        assert_eq!(s.master_volume, 65);
+        assert_eq!(s.default_window_mode, "small");
+        assert_eq!(flags.get("UserCustomFlag"), Some(&Value::from(true)));
+        assert_eq!(flags.get("DFIntTaskSchedulerTargetFps"), Some(&Value::from(144)));
+        assert!(!flags.contains_key("FFlagDebugSkyGray"));
+        assert!(!flags.contains_key("DFFlagDebugPauseVoxelizer"));
     }
 }

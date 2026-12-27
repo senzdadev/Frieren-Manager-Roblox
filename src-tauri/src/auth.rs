@@ -357,6 +357,11 @@ pub async fn quick_login_cancel(
 
 // ── Native Embedded WebView2 Browser Login ──────────────────────────────────
 
+fn next_login_window_label(state: &AppState) -> String {
+    let seq = state.login_window_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    format!("{LOGIN_WINDOW_LABEL}-{seq}")
+}
+
 pub async fn browser_login_start(
     app: AppHandle,
     state: Arc<AppState>,
@@ -365,12 +370,26 @@ pub async fn browser_login_start(
         return Err("Vault is locked — unlock Frieren Manager first".to_string());
     }
 
-    // Close any prior login window cleanly
-    if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = existing.close();
-        tokio::time::sleep(Duration::from_millis(150)).await;
+    // Cancel any previous poller and destroy any lingering login webview window cleanly
+    state.browser_login_cancel.store(true, Ordering::SeqCst);
+    let prev_label = state.active_login_label.lock().take();
+    for old_label in prev_label
+        .into_iter()
+        .chain(std::iter::once(LOGIN_WINDOW_LABEL.to_string()))
+    {
+        if let Some(existing) = app.get_webview_window(&old_label) {
+            let _ = existing.destroy();
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if app.get_webview_window(&old_label).is_none() {
+                    break;
+                }
+            }
+        }
     }
 
+    let label = next_login_window_label(&state);
+    *state.active_login_label.lock() = Some(label.clone());
     state.browser_login_cancel.store(false, Ordering::SeqCst);
 
     let login_url: tauri::Url = "https://www.roblox.com/login"
@@ -379,7 +398,7 @@ pub async fn browser_login_start(
 
     // Running build() inside an async command avoids Windows main-thread WebView2 deadlock,
     // and incognito(true) isolates cookies cleanly without spinning up a conflicting UserDataFolder.
-    let win = WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(login_url))
+    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(login_url))
         .title("Frieren Manager — Đăng nhập Roblox")
         .inner_size(520.0, 680.0)
         .min_inner_size(420.0, 540.0)
@@ -398,8 +417,9 @@ pub async fn browser_login_start(
 
     let app_clone = app.clone();
     let st = Arc::clone(&state);
+    let poll_label = label.clone();
     tauri::async_runtime::spawn(async move {
-        poll_browser_login_cookie(app_clone, st).await;
+        poll_browser_login_cookie(app_clone, st, poll_label).await;
     });
 
     Ok(BrowserLoginStartResponse { started: true })
@@ -407,24 +427,44 @@ pub async fn browser_login_start(
 
 pub fn browser_login_cancel(app: &AppHandle, state: &Arc<AppState>) {
     state.browser_login_cancel.store(true, Ordering::SeqCst);
-    if let Some(win) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = win.close();
+    if let Some(label) = state.active_login_label.lock().take() {
+        close_login_window(app, &label);
     }
+    close_login_window(app, LOGIN_WINDOW_LABEL);
 }
 
-async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>) {
+async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>, label: String) {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
 
     loop {
         interval.tick().await;
 
+        // Abort quietly if a newer login window superseded this poller
+        let is_current = state
+            .active_login_label
+            .lock()
+            .as_deref()
+            == Some(label.as_str());
+        if !is_current {
+            close_login_window(&app, &label);
+            return;
+        }
+
         if state.browser_login_cancel.load(Ordering::SeqCst) {
-            close_login_window(&app);
+            close_login_window(&app, &label);
+            let mut active = state.active_login_label.lock();
+            if active.as_deref() == Some(label.as_str()) {
+                *active = None;
+            }
             let _ = app.emit("browser-login-status", json!({ "status": "cancelled" }));
             return;
         }
 
-        let Some(win) = app.get_webview_window(LOGIN_WINDOW_LABEL) else {
+        let Some(win) = app.get_webview_window(&label) else {
+            let mut active = state.active_login_label.lock();
+            if active.as_deref() == Some(label.as_str()) {
+                *active = None;
+            }
             let _ = app.emit("browser-login-status", json!({ "status": "cancelled" }));
             return;
         };
@@ -489,7 +529,13 @@ async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>) {
         }
 
         if let Ok(Ok(Some(cookie))) = tokio::time::timeout(Duration::from_secs(3), rx).await {
-            close_login_window(&app);
+            close_login_window(&app, &label);
+            {
+                let mut active = state.active_login_label.lock();
+                if active.as_deref() == Some(label.as_str()) {
+                    *active = None;
+                }
+            }
             match upsert_account_from_cookie(&state, &cookie, "Browser Login").await {
                 Ok(acc) => {
                     let _ = app.emit(
@@ -509,9 +555,9 @@ async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>) {
     }
 }
 
-fn close_login_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = win.close();
+fn close_login_window(app: &AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.destroy();
     }
 }
 
@@ -547,5 +593,18 @@ mod tests {
         );
         let found = extract_roblosecurity_from_headers(&headers);
         assert_eq!(found.as_deref(), Some("_|WARNING:-DEMO_COOKIE_VAL"));
+    }
+
+    #[test]
+    fn generates_unique_sequential_login_window_labels() {
+        let state = AppState::new(
+            Vec::new(),
+            Vec::new(),
+            crate::state::AppSettings::default(),
+            crate::state::VaultRuntime::default(),
+        );
+        assert_eq!(next_login_window_label(&state), "roblox-login-1");
+        assert_eq!(next_login_window_label(&state), "roblox-login-2");
+        assert_eq!(next_login_window_label(&state), "roblox-login-3");
     }
 }

@@ -3,7 +3,7 @@
 import { invoke, listen } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
-import { state, notify, escapeHtml, normalizeCropRegion } from '../state.js';
+import { state, notify, escapeHtml, normalizeCropRegion, normalizeWindowMode, resolveTargetSafe } from '../state.js';
 import { showToast, syncAllSliders, syncSliderFill } from '../motion.js';
 
 let activeOutsideClick = null;
@@ -534,13 +534,9 @@ export function openAddAccountModal({ onSuccess } = {}) {
             const note = host.querySelector('#add-note-input')?.value.trim() || '';
             if (!cookie) throw new Error('Cookie không được để trống');
 
-            let placeId = '';
-            let serverLink = '';
-            if (rawTarget) {
-              const resolved = await invoke('games_resolve_target', { input: rawTarget });
-              placeId = resolved?.placeId || (/^\d+$/.test(rawTarget) ? rawTarget : '');
-              serverLink = resolved?.serverLink || (/^https?:/i.test(rawTarget) && !placeId ? rawTarget : '');
-            }
+            const { placeId, serverLink } = await resolveTargetSafe(rawTarget, invoke, () => {
+              showToast({ kind: 'warning', title: t('modals.addTitle'), message: t('accounts.targetFallbackWarn') });
+            });
 
             const acc = await invoke('accounts_add', { cookie, placeId, serverLink, note });
             state.accounts = await invoke('accounts_load');
@@ -604,12 +600,15 @@ export function openEditAccountModal(account) {
       <div class="form-row-2">
         <div class="form-group">
           <label class="form-label" for="edit-winmode">${escapeHtml(t('modals.windowMode'))}</label>
-          <select id="edit-winmode" class="select">
-            <option value="normal" ${account.windowMode === 'normal' ? 'selected' : ''}>${escapeHtml(t('settings.winNormal'))}</option>
-            <option value="small" ${account.windowMode === 'small' ? 'selected' : ''}>${escapeHtml(t('settings.winSmall'))}</option>
-            <option value="minimized" ${account.windowMode === 'minimized' ? 'selected' : ''}>${escapeHtml(t('settings.winMinimized'))}</option>
-            <option value="hidden" ${account.windowMode === 'hidden' ? 'selected' : ''}>${escapeHtml(t('settings.winHidden'))}</option>
-          </select>
+          ${(() => {
+            const wm = normalizeWindowMode(account.windowMode);
+            return `<select id="edit-winmode" class="select">
+              <option value="normal" ${wm === 'normal' ? 'selected' : ''}>${escapeHtml(t('settings.winNormal'))}</option>
+              <option value="small" ${wm === 'small' ? 'selected' : ''}>${escapeHtml(t('settings.winSmall'))}</option>
+              <option value="min" ${wm === 'min' ? 'selected' : ''}>${escapeHtml(t('settings.winMinimized'))}</option>
+              <option value="hide" ${wm === 'hide' ? 'selected' : ''}>${escapeHtml(t('settings.winHidden'))}</option>
+            </select>`;
+          })()}
         </div>
         <div class="form-group">
           <label class="form-label" for="edit-priority">${escapeHtml(t('modals.cpuPriority'))}</label>
@@ -764,13 +763,9 @@ export function openGroupModal(group = null) {
         if (!name) return showToast({ kind: 'warning', title: t('groups.nameLabel'), message: t('groups.namePlaceholder') });
 
         const rawTarget = host.querySelector('#grp-target').value.trim();
-        let placeId = '';
-        let serverLink = '';
-        if (rawTarget) {
-          const resolved = await invoke('games_resolve_target', { input: rawTarget });
-          placeId = resolved?.placeId || (/^\d+$/.test(rawTarget) ? rawTarget : '');
-          serverLink = resolved?.serverLink || (/^https?:/i.test(rawTarget) && !placeId ? rawTarget : '');
-        }
+        const { placeId, serverLink } = await resolveTargetSafe(rawTarget, invoke, () => {
+          showToast({ kind: 'warning', title: name, message: t('accounts.targetFallbackWarn') });
+        });
 
         const accountIds = Array.from(host.querySelectorAll('[data-grp-member]:checked')).map((el) => el.dataset.grpMember);
         const payload = {
@@ -997,31 +992,59 @@ export function openPasswordModal() {
   });
 }
 
-// ---------- Backup Export / Import Modal ----------
+// ---------- Backup Export / Import Modal (Argon2id Cross-PC Password + Legacy DPAPI) ----------
 export async function openBackupModal(mode = 'export') {
   if (mode === 'export') {
     let payload = '';
-    try {
-      payload = await invoke('backup_export');
-    } catch (err) {
-      return showToast({ kind: 'error', title: 'Backup', message: String(err?.message || err) });
-    }
     openModal({
       title: t('modals.backupExportTitle'),
       iconName: 'download',
-      bodyHtml: `<textarea id="backup-out" class="textarea" rows="8" readonly>${escapeHtml(payload)}</textarea>`,
+      bodyHtml: `
+        <div class="form-group">
+          <label class="form-label" for="bk-export-pw">${escapeHtml(t('modals.backupPasswordLabel'))}</label>
+          <div style="display:flex;gap:8px;">
+            <input id="bk-export-pw" type="password" class="input" autocomplete="new-password" placeholder="${escapeHtml(t('modals.backupPasswordPlaceholder'))}" />
+            <button type="button" class="btn btn-sm btn-primary" id="bk-gen">${icon('lock', 14)} ${escapeHtml(t('modals.backupGenerate'))}</button>
+          </div>
+        </div>
+        <textarea id="backup-out" class="textarea" rows="8" readonly placeholder="..."></textarea>
+      `,
       footerHtml: `
         <button type="button" class="btn btn-ghost" id="bk-close">${escapeHtml(t('common.close'))}</button>
-        <button type="button" class="btn btn-soft" id="bk-copy">${icon('copy', 14)} ${escapeHtml(t('modals.copyBackup'))}</button>
-        <button type="button" class="btn btn-primary" id="bk-dl">${icon('download', 14)} ${escapeHtml(t('modals.downloadBackup'))}</button>
+        <button type="button" class="btn btn-soft" id="bk-copy" disabled>${icon('copy', 14)} ${escapeHtml(t('modals.copyBackup'))}</button>
+        <button type="button" class="btn btn-primary" id="bk-dl" disabled>${icon('download', 14)} ${escapeHtml(t('modals.downloadBackup'))}</button>
       `,
       onMount: (host) => {
+        const outEl = host.querySelector('#backup-out');
+        const pwEl = host.querySelector('#bk-export-pw');
+        const copyBtn = host.querySelector('#bk-copy');
+        const dlBtn = host.querySelector('#bk-dl');
+        const genBtn = host.querySelector('#bk-gen');
+
+        const doGenerate = async () => {
+          const pw = pwEl?.value || '';
+          if (genBtn) genBtn.disabled = true;
+          try {
+            payload = await invoke('backup_export', { password: pw ? pw : null });
+            if (outEl) outEl.value = payload;
+            if (copyBtn) copyBtn.disabled = !payload;
+            if (dlBtn) dlBtn.disabled = !payload;
+          } catch (err) {
+            showToast({ kind: 'error', title: 'Backup', message: String(err?.message || err) });
+          } finally {
+            if (genBtn) genBtn.disabled = false;
+          }
+        };
+
+        genBtn?.addEventListener('click', doGenerate);
         host.querySelector('#bk-close')?.addEventListener('click', closeModal);
-        host.querySelector('#bk-copy')?.addEventListener('click', async () => {
+        copyBtn?.addEventListener('click', async () => {
+          if (!payload) return;
           await navigator.clipboard?.writeText(payload);
           showToast({ kind: 'success', title: t('common.copied') });
         });
-        host.querySelector('#bk-dl')?.addEventListener('click', () => {
+        dlBtn?.addEventListener('click', () => {
+          if (!payload) return;
           const blob = new Blob([payload], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -1038,29 +1061,50 @@ export async function openBackupModal(mode = 'export') {
       iconName: 'upload',
       bodyHtml: `
         <p style="margin:0;font-size:12.5px;color:var(--text-secondary);">${escapeHtml(t('modals.backupPasteHint'))}</p>
-        <textarea id="backup-in" class="textarea" rows="7" placeholder='{"version":1,...}'></textarea>
+        <textarea id="backup-in" class="textarea" rows="6" placeholder='{"version":1,...}'></textarea>
+        <div class="form-group">
+          <label class="form-label" for="bk-import-pw">${escapeHtml(t('modals.backupPasswordLabel'))}</label>
+          <input id="bk-import-pw" type="password" class="input" autocomplete="current-password" placeholder="${escapeHtml(t('modals.backupImportPasswordPlaceholder'))}" />
+        </div>
+        <div id="bk-import-err" style="color:var(--danger);font-size:12px;min-height:16px;"></div>
       `,
       footerHtml: `
         <button type="button" class="btn btn-ghost" id="bk-cancel">${escapeHtml(t('common.cancel'))}</button>
         <button type="button" class="btn btn-primary" id="bk-import">${icon('upload', 14)} ${escapeHtml(t('settings.importBackup'))}</button>
       `,
       onMount: (host) => {
+        const errEl = host.querySelector('#bk-import-err');
+        const pwEl = host.querySelector('#bk-import-pw');
         host.querySelector('#bk-cancel')?.addEventListener('click', closeModal);
-        host.querySelector('#bk-import')?.addEventListener('click', async () => {
+        host.querySelector('#bk-import')?.addEventListener('click', async (e) => {
           const payload = host.querySelector('#backup-in').value.trim();
+          const password = pwEl?.value || '';
           if (!payload) return;
+          if (errEl) errEl.textContent = '';
+          const btn = e.currentTarget;
+          btn.disabled = true;
           try {
-            const res = await invoke('backup_import', { payload });
+            const res = await invoke('backup_import', { payload, password: password ? password : null });
             state.accounts = await invoke('accounts_load');
             state.groups = await invoke('groups_load');
             state.settings = await invoke('settings_load');
+            notify('settings-imported');
             notify('accounts');
             notify('groups');
             notify('settings');
             showToast({ kind: 'success', title: t('modals.backupImportTitle'), message: `+${res.imported}` });
             closeModal();
           } catch (err) {
-            showToast({ kind: 'error', title: t('modals.backupImportTitle'), message: String(err?.message || err) });
+            const msg = String(err?.message || err);
+            if (msg.includes('BACKUP_PASSWORD_REQUIRED')) {
+              if (errEl) errEl.textContent = t('modals.backupPasswordRequired');
+              pwEl?.focus();
+            } else {
+              if (errEl) errEl.textContent = msg;
+              showToast({ kind: 'error', title: t('modals.backupImportTitle'), message: msg });
+            }
+          } finally {
+            btn.disabled = false;
           }
         });
       },

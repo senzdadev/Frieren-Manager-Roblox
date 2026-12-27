@@ -626,14 +626,17 @@ internal sealed class SystemInfoBuffer
 }
 
 // ── Fast Roblox process enumeration via SYSTEM_PROCESS_INFORMATION ──────────
+// Requires /platform:x64 for raw kernel struct offsets; automatically falls
+// back to Process.GetProcessesByName if not x64 or if layout looks unexpected.
 internal static class RobloxProcesses
 {
     const int SystemProcessInformation = 5;
     const string ImageName = "robloxplayerbeta.exe";
 
-    static readonly int ImageNameLengthOffset = 0x38;
-    static readonly int ImageNameBufferOffset = IntPtr.Size == 8 ? 0x40 : 0x3C;
-    static readonly int ProcessIdOffset = IntPtr.Size == 8 ? 0x50 : 0x44;
+    const int ImageNameLengthOffsetX64 = 0x38;
+    const int ImageNameBufferOffsetX64 = 0x40;
+    const int ProcessIdOffsetX64 = 0x50;
+    const int MinEntrySizeX64 = 0x58;
 
     static readonly object _lock = new object();
     static readonly SystemInfoBuffer _buffer = new SystemInfoBuffer(SystemProcessInformation, 512 * 1024);
@@ -641,24 +644,48 @@ internal static class RobloxProcesses
     public static bool Find(List<int> into)
     {
         into.Clear();
+        if (IntPtr.Size != 8) return FindFallback(into);
         lock (_lock)
         {
-            if (!_buffer.Query()) return false;
+            if (!_buffer.Query()) return FindFallback(into);
             long start = _buffer.Pointer.ToInt64();
-            long end = start + _buffer.Size;
+            long size = _buffer.Size;
             long offset = 0;
-            while (true)
+            int entriesSeen = 0;
+            while (offset + MinEntrySizeX64 <= size)
             {
                 IntPtr entry = new IntPtr(start + offset);
                 if (ImageNameMatches(entry))
-                    into.Add((int)Marshal.ReadIntPtr(entry, ProcessIdOffset).ToInt64());
+                {
+                    int pid = (int)Marshal.ReadIntPtr(entry, ProcessIdOffsetX64).ToInt64();
+                    if (pid > 0) into.Add(pid);
+                }
+                entriesSeen++;
                 int next = Marshal.ReadInt32(entry);
-                if (next <= 0) break;
+                if (next == 0) break;
+                if (next < MinEntrySizeX64 || offset + next > size)
+                    return FindFallback(into);
                 offset += next;
-                if (start + offset >= end) break;
             }
+            if (entriesSeen == 0) return FindFallback(into);
         }
         return true;
+    }
+
+    static bool FindFallback(List<int> into)
+    {
+        into.Clear();
+        try
+        {
+            Process[] procs = Process.GetProcessesByName("RobloxPlayerBeta");
+            for (int i = 0; i < procs.Length; i++)
+            {
+                try { into.Add(procs[i].Id); }
+                finally { procs[i].Dispose(); }
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     public static int[] Snapshot()
@@ -687,9 +714,9 @@ internal static class RobloxProcesses
 
     static bool ImageNameMatches(IntPtr entry)
     {
-        int bytes = (ushort)Marshal.ReadInt16(entry, ImageNameLengthOffset);
+        int bytes = (ushort)Marshal.ReadInt16(entry, ImageNameLengthOffsetX64);
         if (bytes != ImageName.Length * 2) return false;
-        IntPtr chars = Marshal.ReadIntPtr(entry, ImageNameBufferOffset);
+        IntPtr chars = Marshal.ReadIntPtr(entry, ImageNameBufferOffsetX64);
         if (chars == IntPtr.Zero) return false;
         for (int i = 0; i < ImageName.Length; i++)
         {

@@ -6,39 +6,40 @@
 
 ## Tính năng chính
 
+- **Cài đặt 1 lần & Tự động cập nhật (Auto-Update)**: Bộ cài đặt Windows NSIS (`x64-setup.exe`) tạo sẵn Desktop / Start Menu Shortcut và tự động kiểm tra + cài đặt bản cập nhật mới ký số từ GitHub Releases ngay trong ứng dụng (**Cài đặt → Chung → Kiểm tra cập nhật**), không cần tải đi tải lại file `.exe`.
 - **Multi-Instance an toàn**: Tự động giữ `ROBLOX_singletonEvent` mutex qua native helper tách biệt (`FrierenNative.exe`), không xung đột với các phần mềm khác.
-- **Đăng nhập nhanh & linh hoạt**: Hỗ trợ đăng nhập qua **Trình duyệt (Browser)**, **Mã đăng nhập nhanh (Quick Login Code)**, hoặc dán `.ROBLOSECURITY` (mã hóa lưu cục bộ bằng Windows DPAPI / AES-GCM).
+- **Đăng nhập nhanh & linh hoạt**: Hỗ trợ đăng nhập qua **Trình duyệt (Browser)**, **Mã đăng nhập nhanh (Quick Login Code)**, hoặc dán `.ROBLOSECURITY` (mã hóa cục bộ DPAPI / AES-GCM, sao lưu đa máy bằng mật khẩu Argon2id).
 - **Hard RAM Lock (`200–400 MB`) 2 giai đoạn**:
   - Giữ trần cứng `400 MB` trong **35 giây đầu nạp map** để tránh đứng/chậm tải game nặng.
   - Tự động ép khóa cứng xuống ngưỡng bạn chọn (**mặc định `200 MB`**, tùy chỉnh `200–400 MB`) cho **mọi tab kể cả tab chính**, không xả trang nóng khi đã dưới ngưỡng.
-- **Chế độ Headless (`<100 MB`) & Anti-Overload**: Ẩn cửa sổ, khóa `5 FPS`, bật **Windows 11 Efficiency Mode (EcoQoS)**, tách lõi CPU nền, và nút **Dọn Standby RAM Cache** (`NtSetSystemInformation` khi chạy quyền Administrator).
+- **Chế độ Headless (`<100 MB`) & Anti-Overload**: Ẩn cửa sổ, khóa `5 FPS`, bật **Windows 11 Efficiency Mode (EcoQoS)**, tách lõi CPU nền, nút **Dọn Standby RAM Cache**, và tự khôi phục toàn bộ cấu hình FPS/đồ họa/FFlags khi tắt chế độ.
 - **Auto-Relaunch & Watchdog 3 lớp**: Tự phát hiện crash, treo cửa sổ (freeze), hoặc mất kết nối (disconnect/kick) và tự mở lại tài khoản theo độ trễ thông minh.
-- **Game hot Roblox**: Khám phá game đang chơi nhiều, xu hướng, mới nổi có đầy đủ ảnh bìa, duyệt server công khai và đặt Place ID / link VIP Server hàng loạt.
-- **Mixer & Tiện ích**: Chỉnh FPS Cap / FPS Lock Guard, đồ họa, FastFlags preset, Anti-AFK tự động, xếp lưới cửa sổ (Window Tiling), gửi ảnh theo dõi định kỳ qua Discord Webhook.
+- **Game hot Roblox**: Khám phá 60+ game đang chơi nhiều, xu hướng, mới nổi có đầy đủ ảnh bìa, duyệt server công khai và đặt Place ID / link VIP Server hàng loạt.
+- **Mixer & Tiện ích**: Chỉnh FPS Cap / FPS Lock Guard (hỗ trợ cả Global & VNG XML), đồ họa, FastFlags preset, Anti-AFK tự động, xếp lưới cửa sổ (Window Tiling), gửi ảnh theo dõi định kỳ qua Discord Webhook.
 - **Tùy chỉnh GUI cá nhân**: Tự chọn ảnh nền từ máy, màu nhấn (Accent), độ đục kính mờ, bo góc thẻ, tỉ lệ giao diện và tên hiển thị ứng dụng.
 
 ---
 
-## Cách tải và sử dụng
+## Cách tải và cài đặt
 
-### 1. Tải bản chạy ngay (khuyên dùng)
-1. Vào mục **[Releases](https://github.com/senzdadev/Frieren-Manager-Roblox/releases/latest)** ở cột bên phải.
-2. Tải tệp **`FrierenManager.exe`** (bản portable độc lập, không cần cài đặt thêm).
-3. Chạy **`FrierenManager.exe`** *(nếu Windows SmartScreen cảnh báo, chọn **More info → Run anyway**; muốn dùng nút **Dọn Standby RAM** dọn bộ nhớ đệm hệ thống thì chạy bằng **Run as Administrator**)*.
+### 1. Bộ cài đặt Windows (Khuyên dùng — có Tự động cập nhật)
+1. Vào mục **[Releases](https://github.com/senzdadev/Frieren-Manager-Roblox/releases/latest)**.
+2. Tải tệp **`FrierenManager_1.0.1_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
+3. Từ các phiên bản sau, mở app và bấm **Cài đặt → Chung → Kiểm tra cập nhật** (hoặc chờ thông báo tự hiện) để nâng cấp ngay trong app.
 
-### 2. Hướng dẫn sử dụng nhanh
+### 2. Bản chạy ngay (Portable)
+- Nếu không muốn cài đặt, tải tệp **`FrierenManager.exe`** trong cùng trang Releases và chạy trực tiếp *(nếu Windows SmartScreen cảnh báo, chọn **More info → Run anyway**)*.
+
+### 3. Hướng dẫn sử dụng nhanh
 1. **Thêm tài khoản**: Mở tab **Tài khoản** → bấm **Thêm tài khoản** → chọn đăng nhập bằng **Trình duyệt**, **Mã nhanh**, hoặc dán cookie `.ROBLOSECURITY`.
-2. **Chọn game**:
-   - Dán **Place ID**, **link game**, hoặc **link VIP/Share Server** vào ô trên cùng rồi bấm **Đặt tất cả**, **hoặc**
-   - Mở tab **Game hot** để chọn game có ảnh bìa và danh sách server công khai.
+2. **Chọn game**: Dán **Place ID / link game / link VIP Server** vào ô trên cùng rồi bấm **Đặt tất cả**, hoặc chọn trực tiếp tại tab **Game hot**.
 3. **Bật tối ưu trước khi chạy nhiều tab**:
-   - Bật **`RAM Lock (200MB)`** để khóa cứng RAM mỗi tab (kéo thanh trượt **`200–400 MB`** trong popover **Hiệu năng** hoặc **Cài đặt → Hiệu năng**).
-   - Nếu treo AFK trên máy yếu, bật **`Headless (<100MB)`** để ẩn cửa sổ và giảm RAM xuống dưới `100 MB/tab`.
-   - Bật **`Auto-Relaunch`** và **`Anti-AFK`** để tự mở lại khi crash/văng game.
-4. **Khởi chạy**: Bấm **Chạy** từng tài khoản hoặc **Chạy tất cả**; dùng **Xếp cửa sổ** để tự động sắp xếp gọn các tab Roblox trên màn hình.
-5. **Tùy chỉnh giao diện**: Vào **Cài đặt → Giao diện → Tùy chỉnh GUI cá nhân** để đổi ảnh nền riêng, màu sắc, độ mờ kính và tên app.
+   - Bật **`RAM Lock (200MB)`** (tùy chỉnh `200–400 MB` trong **Hiệu năng**).
+   - Bật **`Headless (<100MB)`** khi treo AFK trên máy yếu.
+   - Chỉnh FPS ở tab **Mixer** hoặc từng tài khoản *(lưu ý: Roblox chỉ đọc `FramerateCap` lúc khởi động, nên sau khi đổi FPS cần Relaunch tab đang mở; ưu tiên các mốc chuẩn `60 / 120 / 144 / 240` trên Roblox 0.751+)*.
+4. **Sao lưu đa máy**: Vào **Cài đặt → Dữ liệu & Bảo mật → Sao lưu**, đặt **Mật khẩu sao lưu** để mang file `.frieren-backup` sang máy Windows khác.
 
-### 3. Yêu cầu hệ thống
+### 4. Yêu cầu hệ thống
 - **Windows 10 / Windows 11 (64-bit)** (khuyên dùng Windows 11 để tận dụng Efficiency Mode / EcoQoS).
 - **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 và đa số máy Windows 10).
 - Đã cài sẵn **Roblox Player** chính chủ.
@@ -47,15 +48,19 @@
 
 ## Build từ mã nguồn
 
-Yêu cầu đã cài [Rust toolchain](https://rustup.rs/) (MSVC):
+Yêu cầu [Rust toolchain](https://rustup.rs/) (MSVC) và `tauri-cli` (`cargo install tauri-cli --version "^2"`):
 
 ```powershell
+# Chạy unit tests
 cd src-tauri
 cargo test
-cargo build --release
+
+# Build bộ cài đặt Windows NSIS (.exe setup)
+cd ..
+cargo tauri build --bundles nsis
 ```
 
-File thực thi sau khi build nằm tại `src-tauri/target/release/FrierenManager.exe`.
+Bộ cài đặt xuất ra nằm tại `src-tauri/target/release/bundle/nsis/`.
 
 ---
 

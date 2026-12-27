@@ -94,6 +94,7 @@ fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
                         let mut instances = st.instances.write();
                         let mut stops = st.intentional_stops.lock();
                         for (aid, inst) in instances.drain() {
+                            st.bump_account_generation(&aid);
                             stops.insert(aid);
                             let _ = sysstats::terminate_process(inst.pid);
                         }
@@ -260,7 +261,7 @@ fn spawn_background_services(state: Arc<AppState>) {
                     }
                 }
                 if instances_changed {
-                    st.emit_instances();
+                    st.emit_instance_metrics();
                 }
 
                 let running_count = st.instances.read().len();
@@ -288,7 +289,15 @@ fn spawn_background_services(state: Arc<AppState>) {
                     continue;
                 }
                 let settings = st.settings.read().clone();
-                if mixer::enforce_fps_lock_guard(&settings) {
+                let (desired_unlimited, desired_fps) = st
+                    .last_launched_fps
+                    .lock()
+                    .unwrap_or((settings.fps_unlimited, settings.fps_cap));
+                if mixer::enforce_fps_lock_guard_target(
+                    settings.fps_lock_guard,
+                    desired_unlimited,
+                    desired_fps,
+                ) {
                     let should_log = last_logged
                         .map(|t| t.elapsed() >= Duration::from_secs(300))
                         .unwrap_or(true);
@@ -473,6 +482,7 @@ pub fn run() {
     let groups = storage::load_groups();
     let (accounts, vault) = storage::load_initial_vault();
     let account_count = accounts.len();
+    let vault_load_err = vault.load_error.clone();
 
     let state = Arc::new(AppState::new(accounts, groups, settings, vault));
     state.push_log(
@@ -481,11 +491,15 @@ pub fn run() {
         "Frieren Manager started",
         format!("version={APP_VERSION} accounts={account_count}"),
     );
+    if let Some(err_msg) = vault_load_err {
+        state.push_log("ERR", "error", err_msg, "vault_backup=true");
+    }
 
     let setup_state = Arc::clone(&state);
     let close_state = Arc::clone(&state);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(move |app| {
             setup_state.set_app_handle(app.handle().clone());
@@ -495,17 +509,25 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if close_state.settings.read().hide_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else {
-                    close_state.helper.shutdown_sync();
+                if window.label() == "main" {
+                    if close_state.settings.read().hide_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        close_state.helper.shutdown_sync();
+                    }
+                } else if window.label().starts_with("roblox-login") {
+                    close_state
+                        .browser_login_cancel
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             // Window, App & Logs
             commands::app_info,
+            commands::app_check_update,
+            commands::app_install_update,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,

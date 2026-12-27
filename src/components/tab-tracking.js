@@ -25,7 +25,7 @@ export function renderTrackingTab(container) {
             <div class="track-row">
               <div style="display:flex;align-items:center;gap:10px;min-width:170px;flex:1;">
                 <div class="acc-avatar-wrap" style="width:36px;height:36px;border-radius:10px;">
-                  ${acc.avatarUrl ? `<img src="${escapeHtml(acc.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling?.classList.remove('hidden');" /><span class="hidden">${escapeHtml(initials)}</span>` : `<span>${escapeHtml(initials)}</span>`}
+                  ${acc.avatarUrl ? `<img src="${escapeHtml(acc.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback-next="1" /><span class="hidden">${escapeHtml(initials)}</span>` : `<span>${escapeHtml(initials)}</span>`}
                 </div>
                 <div style="min-width:0;">
                   <div style="font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(acc.username)}</div>

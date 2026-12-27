@@ -320,7 +320,11 @@ impl NativeHelper {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<bool, String> {
-        let act = action.trim().to_lowercase();
+        let act = match action.trim().to_ascii_lowercase().as_str() {
+            "minimized" => "min".to_string(),
+            "hidden" => "hide".to_string(),
+            other => other.to_string(),
+        };
         let cmd = if act == "small" {
             let w = width.unwrap_or(420);
             let h = height.unwrap_or(260);

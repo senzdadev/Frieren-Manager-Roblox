@@ -373,9 +373,10 @@ pub async fn handle_incident(state: &Arc<AppState>, account_id: &str, kind: &str
     if relaunching {
         let st = Arc::clone(state);
         let aid = account_id.to_string();
+        let scheduled_gen = state.account_generation(&aid);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-            if st.intentional_stops.lock().contains(&aid) {
+            if st.account_generation(&aid) != scheduled_gen {
                 return;
             }
             if let Err(err) = launcher::launch_account(&st, &aid, None, None, None).await {
@@ -476,5 +477,23 @@ mod tests {
         assert_eq!(plan_relaunch_backoff(&mut hist, t0 + 30, 5, 3), None);
         // After 10 min window expires, retries reset cleanly
         assert_eq!(plan_relaunch_backoff(&mut hist, t0 + 700, 5, 3), Some((1, 5)));
+    }
+
+    #[test]
+    fn account_generation_cancels_stale_relaunch_without_blocking_next_crash() {
+        let state = AppState::new(
+            Vec::new(),
+            Vec::new(),
+            crate::state::AppSettings::default(),
+            crate::state::VaultRuntime::default(),
+        );
+        let gen1 = state.bump_account_generation("acc-1");
+        // User manually stops while delayed relaunch is sleeping -> bumps generation
+        let gen2 = state.bump_account_generation("acc-1");
+        assert_ne!(gen1, gen2, "pending relaunch captured gen1 must abort");
+        // Next launch bumps generation again; subsequent crash captures gen3 cleanly
+        let gen3 = state.bump_account_generation("acc-1");
+        assert_eq!(state.account_generation("acc-1"), gen3);
+        assert!(!state.intentional_stops.lock().contains("acc-1"));
     }
 }

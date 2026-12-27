@@ -21,7 +21,7 @@ function renderThumb(game) {
     </div>
   `;
   if (game.thumbnailUrl) {
-    return `<img src="${escapeHtml(game.thumbnailUrl)}" alt="${escapeHtml(game.name)}" referrerpolicy="no-referrer" onload="this.classList.add('loaded')" onerror="this.style.display='none';this.nextElementSibling?.classList.remove('hidden');" /><div class="hidden" style="width:100%;height:100%;">${fallback}</div>`;
+    return `<img src="${escapeHtml(game.thumbnailUrl)}" alt="${escapeHtml(game.name)}" referrerpolicy="no-referrer" data-mark-loaded="1" data-fallback-next="1" /><div class="hidden" style="width:100%;height:100%;">${fallback}</div>`;
   }
   return fallback;
 }

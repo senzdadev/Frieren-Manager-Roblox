@@ -165,6 +165,32 @@ export function normalizeCropRegion(crop) {
   };
 }
 
+export function normalizeWindowMode(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  if (m === 'minimized' || m === 'min') return 'min';
+  if (m === 'hidden' || m === 'hide') return 'hide';
+  if (m === 'small') return 'small';
+  return 'normal';
+}
+
+export async function resolveTargetSafe(rawInput, invokeFn, onWarn) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return { placeId: '', serverLink: '' };
+  try {
+    const res = await invokeFn('games_resolve_target', { input: raw });
+    const placeId = res?.placeId || (/^\d+$/.test(raw) ? raw : '');
+    const serverLink = res?.serverLink || (/^https?:/i.test(raw) && !placeId ? raw : '');
+    return { placeId, serverLink };
+  } catch (err) {
+    onWarn?.(err);
+    const idMatch = raw.match(/(?:\/games\/|^)(\d{5,})/);
+    const isLink = /roblox\.com\/share|privateServerLinkCode=/i.test(raw) || /^https?:/i.test(raw);
+    const placeId = idMatch ? idMatch[1] : '';
+    const serverLink = isLink && (!placeId || /share|privateServerLinkCode=/i.test(raw)) ? raw : '';
+    return { placeId, serverLink };
+  }
+}
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')

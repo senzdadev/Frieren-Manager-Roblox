@@ -12,7 +12,7 @@ import {
   showToast,
 } from './motion.js';
 import { closeAllOverlays, openHelpModal } from './components/modals.js';
-import { renderAccountsTab, updateTelemetryDom } from './components/tab-accounts.js';
+import { renderAccountsTab, updateTelemetryDom, patchAccountMetricsInPlace } from './components/tab-accounts.js';
 import { renderGroupsTab } from './components/tab-groups.js';
 import { renderChartsTab, loadCharts } from './components/tab-charts.js';
 import { renderMixerTab } from './components/tab-mixer.js';
@@ -215,6 +215,14 @@ function wireChromeEvents() {
 async function handleVaultLockIfNeeded() {
   const enc = (await invoke('enc_status')) || state.encStatus;
   state.encStatus = enc;
+  if (enc.loadError) {
+    showToast({
+      kind: 'error',
+      title: t('modals.vaultCorruptTitle'),
+      message: t('modals.vaultCorruptMsg', { err: enc.loadError }),
+      duration: 9000,
+    });
+  }
   if (!enc.locked) return;
 
   const overlay = document.getElementById('vault-lock-overlay');
@@ -303,6 +311,18 @@ async function wireTauriEvents() {
     if (state.activeTab === 'tracking') renderPanel('tracking');
   });
 
+  await listen('instances-metrics', (deltas) => {
+    if (!Array.isArray(deltas) || deltas.length === 0) return;
+    for (const d of deltas) {
+      const inst = state.instances.find((i) => i.accountId === d.accountId);
+      if (!inst) continue;
+      if (d.ramMb !== undefined) inst.ramMb = d.ramMb;
+      if (d.isForeground !== undefined) inst.isForeground = d.isForeground;
+      if (d.cpuPriority !== undefined) inst.cpuPriority = d.cpuPriority;
+    }
+    if (state.activeTab === 'accounts') patchAccountMetricsInPlace(deltas);
+  });
+
   await listen('crash-detected', (payload) => {
     if (!payload) return;
     const suffix = payload.relaunching ? ` · ${t('accounts.healthRelaunching')} (#${payload.attempt || 1})` : '';
@@ -357,9 +377,12 @@ function startPreviewPolling() {
         // Patch live preview images smoothly without re-rendering focused inputs
         for (const [accId, src] of Object.entries(next)) {
           const card = document.querySelector(`.account-card[data-acc-id="${CSS.escape(accId)}"]`);
-          const img = card?.querySelector('.acc-preview img');
+          const img = card?.querySelector('.acc-preview-img');
+          const placeholder = card?.querySelector('.acc-preview-placeholder');
           if (img && typeof src === 'string' && src.startsWith('data:image')) {
             img.src = src;
+            img.classList.remove('hidden');
+            placeholder?.classList.add('hidden');
           }
         }
       }
@@ -382,6 +405,13 @@ function wireStoreSubscriptions() {
     if (state.activeTab === 'settings') renderPanel('settings');
   });
   subscribe('settings', () => syncUiEcoMode());
+  subscribe('settings-imported', () => {
+    setLang(state.settings.language || 'vi');
+    applyVisualSettings(state.settings);
+    syncUiEcoMode();
+    renderTitlebarChrome();
+    renderAllTabs();
+  });
   subscribe('language', () => {
     renderTitlebarChrome();
     renderAllTabs();
@@ -395,7 +425,29 @@ async function bootstrap() {
   setLang(state.settings.language || 'vi');
   applyVisualSettings(state.settings);
 
-  // 2. Boot LiquidBounce motion subsystems
+  // 2. Boot LiquidBounce motion subsystems & CSP-safe global image handlers
+  document.addEventListener(
+    'load',
+    (e) => {
+      const el = e.target;
+      if (el?.tagName === 'IMG' && el.dataset?.markLoaded === '1') {
+        el.classList.add('loaded');
+      }
+    },
+    true
+  );
+  document.addEventListener(
+    'error',
+    (e) => {
+      const el = e.target;
+      if (el?.tagName === 'IMG' && el.dataset?.fallbackNext === '1') {
+        el.style.display = 'none';
+        el.nextElementSibling?.classList.remove('hidden');
+      }
+    },
+    true
+  );
+
   initCursorSpotlight();
   manaEngine.init(document.getElementById('mana-canvas'));
   renderTitlebarChrome();
@@ -414,6 +466,22 @@ async function bootstrap() {
   updateTelemetryDom(state.stats);
   syncUiEcoMode();
   startPreviewPolling();
+
+  // Silent background check for newer signed GitHub Release (non-blocking)
+  setTimeout(() => {
+    invoke('app_check_update')
+      .then((res) => {
+        if (res?.available && res.latestVersion) {
+          showToast({
+            kind: 'gold',
+            title: t('settings.updateAvailableTitle', { ver: res.latestVersion }),
+            message: t('settings.updateAvailableDesc'),
+            duration: 7000,
+          });
+        }
+      })
+      .catch(() => {});
+  }, 4000);
 }
 
 bootstrap().catch((err) => {

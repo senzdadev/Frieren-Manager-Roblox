@@ -8,6 +8,8 @@ import {
   moveLiquidPill,
   transitionTabs,
   initCursorSpotlight,
+  initClickRipple,
+  initCustomSelects,
   manaEngine,
   showToast,
   applyStaggerCascade,
@@ -449,6 +451,8 @@ async function bootstrap() {
   );
 
   initCursorSpotlight();
+  initClickRipple();
+  initCustomSelects();
   manaEngine.init(document.getElementById('mana-canvas'));
   renderTitlebarChrome();
   wireChromeEvents();

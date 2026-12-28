@@ -10,17 +10,19 @@ use crate::storage;
 use crate::sysstats;
 
 const MANAGED_FFLAG_KEYS: &[&str] = &[
-    "FFlagDisablePostFx",
-    "FIntRenderShadowIntensity",
+    "DFIntDebugFRMQualityLevelOverride",
     "DFFlagTextureQualityOverrideEnabled",
     "DFIntTextureQualityOverride",
     "FIntDebugForceMSAASamples",
+    "FIntFRMMaxGrassDistance",
+    "FIntFRMMinGrassDistance",
+    "DFIntCSGLevelOfDetailSwitchingDistance",
     "FFlagDebugSkyGray",
+    "DFFlagDisableDPIScale",
+    "FFlagDebugGraphicsPreferD3D11",
+    "FFlagDebugGraphicsPreferVulkan",
     "DFFlagDebugPauseVoxelizer",
     "FFlagRenderNoLowVRAMWarning",
-    "FFlagDebugDisableTelemetryEphemeralCounter",
-    "FFlagDebugDisableTelemetryPoint",
-    "DFIntTaskSchedulerTargetFps",
 ];
 
 pub fn capture_perf_snapshot(
@@ -207,15 +209,23 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         let cores = sysstats::logical_cpu_count();
         let full_mask = sysstats::full_affinity_mask(cores);
+        let mut last_active_ts: HashMap<u32, i64> = HashMap::new();
+        let mut prev_minimized: HashMap<u32, bool> = HashMap::new();
 
         loop {
             interval.tick().await;
-            let instances_snapshot: Vec<(String, u32, bool)> = state
+            let instances_snapshot: Vec<(String, u32, bool, bool, i64)> = state
                 .instances
                 .read()
                 .values()
-                .map(|i| (i.account_id.clone(), i.pid, i.hidden))
+                .map(|i| (i.account_id.clone(), i.pid, i.hidden, i.minimized, i.started_at))
                 .collect();
+
+            let live_pids: Vec<u32> = instances_snapshot.iter().map(|(_, p, _, _, _)| *p).collect();
+            sysstats::prune_cpu_jobs(&live_pids);
+            sysstats::prune_working_set_cache(&live_pids);
+            last_active_ts.retain(|p, _| live_pids.contains(p));
+            prev_minimized.retain(|p, _| live_pids.contains(p));
 
             if instances_snapshot.is_empty() {
                 continue;
@@ -234,12 +244,36 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
                 settings.background_cpu_mode.as_str()
             };
             let bg_eco = bg_mode == "efficiency";
-            let bg_mask =
-                sysstats::compute_background_affinity_mask(cores, settings.cpu_affinity_reserve_cores);
+            let bg_mask = if settings.prefer_e_cores_bg {
+                sysstats::e_core_affinity_mask().or_else(|| {
+                    sysstats::compute_background_affinity_mask(
+                        cores,
+                        settings.cpu_affinity_reserve_cores,
+                    )
+                })
+            } else {
+                sysstats::compute_background_affinity_mask(cores, settings.cpu_affinity_reserve_cores)
+            };
 
-            let mut changed = false;
-            for (aid, pid, hidden) in instances_snapshot {
+            let now = chrono::Utc::now().timestamp();
+            let auto_min_sec = if settings.auto_minimize_bg_sec >= 30 {
+                settings.auto_minimize_bg_sec.clamp(30, 300) as i64
+            } else {
+                0
+            };
+
+            let mut metrics_changed = false;
+            let mut structural_changed = false;
+            for (aid, pid, hidden, minimized, started_at) in instances_snapshot {
                 let is_fg = fg_pid != 0 && fg_pid == pid && !hidden;
+                let uptime = (now - started_at).max(0);
+                let was_min = prev_minimized.insert(pid, minimized).unwrap_or(false);
+                if is_fg || (was_min && !minimized) {
+                    last_active_ts.insert(pid, now);
+                } else {
+                    last_active_ts.entry(pid).or_insert(now);
+                }
+
                 let desired_prio = if !settings.adaptive_cpu && !settings.anti_overload_mode && !settings.efficiency_mode {
                     "normal"
                 } else if is_fg {
@@ -270,16 +304,55 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
                     }
                 }
 
+                // Per-PID Kernel Job Object CPU Hard Cap (after 35s boot grace; instant uncap on FG)
+                let desired_cpu_cap = if is_fg
+                    || settings.bg_cpu_cap_percent == 0
+                    || uptime < RAM_LOCK_BOOT_GRACE_SEC
+                {
+                    0
+                } else {
+                    settings.bg_cpu_cap_percent.clamp(10, 80)
+                };
+                if let Err(err) = sysstats::apply_process_cpu_cap(pid, desired_cpu_cap) {
+                    state.push_log("SYSTEM", "warn", err, format!("pid={pid}"));
+                }
+
+                // Background GPU Saver: auto-minimize idle unfocused windows after autoMinimizeBgSec
+                if auto_min_sec > 0
+                    && !is_fg
+                    && !hidden
+                    && !minimized
+                    && uptime >= RAM_LOCK_BOOT_GRACE_SEC
+                    && state.helper.is_ready()
+                {
+                    let idle = now - last_active_ts.get(&pid).copied().unwrap_or(now);
+                    if idle >= auto_min_sec
+                        && state
+                            .helper
+                            .window_action(pid, "min", None, None)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        if let Some(inst) = state.instances.write().get_mut(&aid) {
+                            inst.minimized = true;
+                        }
+                        prev_minimized.insert(pid, true);
+                        structural_changed = true;
+                    }
+                }
+
                 if let Some(inst) = state.instances.write().get_mut(&aid) {
                     if inst.is_foreground != is_fg || inst.cpu_priority != desired_prio {
                         inst.is_foreground = is_fg;
                         inst.cpu_priority = desired_prio.to_string();
-                        changed = true;
+                        metrics_changed = true;
                     }
                 }
             }
 
-            if changed {
+            if structural_changed {
+                state.emit_instances();
+            } else if metrics_changed {
                 state.emit_instance_metrics();
             }
         }
@@ -329,17 +402,19 @@ pub async fn set_anti_overload_mode(
     };
 
     if enabled {
-        // Apply ultra-light GPU/VRAM FFlags + Graphics=1 + Farm FPS Cap
+        // Apply verified-allowed Roblox 0.751 GPU-saving FFlags + Graphics=1 + Farm FPS Cap
         let mut flags = existing_fflags;
-        flags.insert("FFlagDisablePostFx".into(), Value::from(true));
-        flags.insert("FIntRenderShadowIntensity".into(), Value::from(0));
+        flags.insert("DFIntDebugFRMQualityLevelOverride".into(), Value::from(1));
         flags.insert("DFFlagTextureQualityOverrideEnabled".into(), Value::from(true));
         flags.insert("DFIntTextureQualityOverride".into(), Value::from(0));
         flags.insert("FIntDebugForceMSAASamples".into(), Value::from(0));
+        flags.insert("FIntFRMMaxGrassDistance".into(), Value::from(0));
+        flags.insert("FIntFRMMinGrassDistance".into(), Value::from(0));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistance".into(), Value::from(0));
         flags.insert("FFlagDebugSkyGray".into(), Value::from(true));
-        flags.insert("FFlagDebugDisableTelemetryEphemeralCounter".into(), Value::from(true));
-        flags.insert("FFlagDebugDisableTelemetryPoint".into(), Value::from(true));
-        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(farm_fps));
+        flags.insert("DFFlagDisableDPIScale".into(), Value::from(true));
+        flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::from(true));
+        flags.remove("FFlagDebugGraphicsPreferVulkan");
         let _ = mixer::write_fflags_map(&custom_path, &flags);
         let _ = mixer::apply_graphics_xml(false, 1);
         let _ = mixer::apply_fps_xml_and_fflags(false, farm_fps, &custom_path);
@@ -503,17 +578,19 @@ pub async fn set_headless_mode(
 
     if enabled {
         let mut flags = existing_fflags;
-        flags.insert("FFlagDisablePostFx".into(), Value::from(true));
-        flags.insert("FIntRenderShadowIntensity".into(), Value::from(0));
+        flags.insert("DFIntDebugFRMQualityLevelOverride".into(), Value::from(1));
         flags.insert("DFFlagTextureQualityOverrideEnabled".into(), Value::from(true));
         flags.insert("DFIntTextureQualityOverride".into(), Value::from(0));
         flags.insert("FIntDebugForceMSAASamples".into(), Value::from(0));
+        flags.insert("FIntFRMMaxGrassDistance".into(), Value::from(0));
+        flags.insert("FIntFRMMinGrassDistance".into(), Value::from(0));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistance".into(), Value::from(0));
         flags.insert("FFlagDebugSkyGray".into(), Value::from(true));
+        flags.insert("DFFlagDisableDPIScale".into(), Value::from(true));
+        flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::from(true));
+        flags.remove("FFlagDebugGraphicsPreferVulkan");
         flags.insert("DFFlagDebugPauseVoxelizer".into(), Value::from(true));
         flags.insert("FFlagRenderNoLowVRAMWarning".into(), Value::from(true));
-        flags.insert("FFlagDebugDisableTelemetryEphemeralCounter".into(), Value::from(true));
-        flags.insert("FFlagDebugDisableTelemetryPoint".into(), Value::from(true));
-        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(5));
         let _ = mixer::write_fflags_map(&custom_path, &flags);
         let _ = mixer::apply_graphics_xml(false, 1);
         let _ = mixer::apply_fps_xml_and_fflags(false, 5, &custom_path);
@@ -693,7 +770,7 @@ mod tests {
 
         let mut flags = Map::new();
         flags.insert("UserCustomFlag".into(), Value::from(true));
-        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(144));
+        flags.insert("DFIntDebugFRMQualityLevelOverride".into(), Value::from(10));
 
         let snap = capture_perf_snapshot(&s, &flags);
 
@@ -706,7 +783,7 @@ mod tests {
         s.default_window_mode = "hide".to_string();
         flags.insert("FFlagDebugSkyGray".into(), Value::from(true));
         flags.insert("DFFlagDebugPauseVoxelizer".into(), Value::from(true));
-        flags.insert("DFIntTaskSchedulerTargetFps".into(), Value::from(5));
+        flags.insert("DFIntDebugFRMQualityLevelOverride".into(), Value::from(1));
 
         restore_perf_snapshot(&mut s, &mut flags, Some(snap));
 
@@ -717,7 +794,7 @@ mod tests {
         assert_eq!(s.master_volume, 65);
         assert_eq!(s.default_window_mode, "small");
         assert_eq!(flags.get("UserCustomFlag"), Some(&Value::from(true)));
-        assert_eq!(flags.get("DFIntTaskSchedulerTargetFps"), Some(&Value::from(144)));
+        assert_eq!(flags.get("DFIntDebugFRMQualityLevelOverride"), Some(&Value::from(10)));
         assert!(!flags.contains_key("FFlagDebugSkyGray"));
         assert!(!flags.contains_key("DFFlagDebugPauseVoxelizer"));
     }

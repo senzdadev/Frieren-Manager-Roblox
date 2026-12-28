@@ -368,6 +368,18 @@ pub fn sanitize_fflags_map(flags: &Map<String, Value>) -> Map<String, Value> {
             _ => {}
         }
     }
+    // Enforce strict renderer mutual exclusion: D3D11 and Vulkan must never both be true
+    let d3d11_on = out
+        .get("FFlagDebugGraphicsPreferD3D11")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let vulkan_on = out
+        .get("FFlagDebugGraphicsPreferVulkan")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if d3d11_on && vulkan_on {
+        out.remove("FFlagDebugGraphicsPreferVulkan");
+    }
     out
 }
 
@@ -455,6 +467,17 @@ mod tests {
         assert_eq!(clean.len(), 2);
         assert_eq!(clean["DFIntTaskSchedulerTargetFps"], Value::from(144));
         assert_eq!(clean["FFlagDisablePostFx"], Value::from(true));
+
+        // Renderer mutual exclusion: D3D11 + Vulkan both true -> keeps D3D11, drops Vulkan
+        let mut conflict = Map::new();
+        conflict.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::from(true));
+        conflict.insert("FFlagDebugGraphicsPreferVulkan".into(), Value::from(true));
+        let resolved = sanitize_fflags_map(&conflict);
+        assert_eq!(
+            resolved.get("FFlagDebugGraphicsPreferD3D11"),
+            Some(&Value::from(true))
+        );
+        assert!(!resolved.contains_key("FFlagDebugGraphicsPreferVulkan"));
     }
 
     #[test]

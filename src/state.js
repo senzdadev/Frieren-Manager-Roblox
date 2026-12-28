@@ -65,10 +65,15 @@ export const DEFAULT_SETTINGS = {
   // V5 Hard RAM Lock (200-400 MB)
   ramLockEnabled: false,
   ramLockMb: 200,
+  // V9 Multi-Monitor Grid & CPU/GPU Spike Elimination
+  tileMonitor: -1,
+  bgCpuCapPercent: 15,
+  preferECoresBg: true,
+  autoMinimizeBgSec: 0,
 };
 
 export const state = {
-  appInfo: { version: '1.0.0', name: 'Frieren Manager', platform: 'windows', helperReady: true, mutexHeld: true },
+  appInfo: { version: '1.0.3', name: 'Frieren Manager', platform: 'windows', helperReady: true, mutexHeld: true },
   encStatus: { locked: false, hasPassword: false, algorithm: 'AES-256-GCM + DPAPI' },
   settings: { ...DEFAULT_SETTINGS },
   accounts: [],

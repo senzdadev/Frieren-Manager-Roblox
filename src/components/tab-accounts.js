@@ -5,7 +5,7 @@ import { invoke } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
 import { state, notify, getInstance, escapeHtml, resolveTargetSafe } from '../state.js';
-import { showToast, tweenNumber, applyStaggerCascade } from '../motion.js';
+import { showToast, tweenNumber, applyStaggerCascade, syncAllSliders } from '../motion.js';
 import {
   openAddAccountModal,
   openEditAccountModal,
@@ -583,8 +583,9 @@ function bindAccountsEvents(container) {
     }
   });
 
-  // Smart Visual Grid Picker Popover
-  container.querySelector('#btn-tile-popover')?.addEventListener('click', (e) => {
+  // Smart Multi-Screen Visual Grid Picker Popover
+  container.querySelector('#btn-tile-popover')?.addEventListener('click', async (e) => {
+    const anchor = e.currentTarget;
     const s = state.settings;
     const savedMode = String(s.tileMode || 'auto');
     const BUILTIN_MODES = new Set(['auto', 'grid:2x2', 'grid:3x2', 'grid:3x3', 'master', 'fixed']);
@@ -592,61 +593,93 @@ function bindAccountsEvents(container) {
     let customCols = customMatch ? Math.max(1, Math.min(8, Number(customMatch[1]))) : 4;
     let customRows = customMatch ? Math.max(1, Math.min(8, Number(customMatch[2]))) : 2;
     let selectedMode = BUILTIN_MODES.has(savedMode) ? savedMode : 'custom-grid';
+    let selectedMonitor = Number(s.tileMonitor ?? -1);
+    const monitors = (await invoke('roblox_list_monitors').catch(() => [])) || [];
 
-    const presets = [
-      {
-        mode: 'auto',
-        label: t('accounts.tilePresetAuto'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14" height="9" rx="1.5" fill="currentColor" fill-opacity="0.22"/><rect x="18.5" y="1.5" width="14" height="9" rx="1.5"/><rect x="1.5" y="12.5" width="14" height="8" rx="1.5"/><rect x="18.5" y="12.5" width="14" height="8" rx="1.5" fill="currentColor" fill-opacity="0.18"/></svg>`,
-      },
-      {
-        mode: 'grid:2x2',
-        label: t('accounts.tilePreset2x2Full'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="1.5" y="12" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="12" width="14.5" height="8.5" rx="1.2"/></svg>`,
-      },
-      {
-        mode: 'grid:3x2',
-        label: t('accounts.tilePreset3x2Full'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="12.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="23.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="1.5" y="12" width="9" height="8.5" rx="1"/><rect x="12.5" y="12" width="9" height="8.5" rx="1"/><rect x="23.5" y="12" width="9" height="8.5" rx="1"/></svg>`,
-      },
-      {
-        mode: 'grid:3x3',
-        label: t('accounts.tilePreset3x3Full'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="15.5" width="9" height="5" rx="0.8"/></svg>`,
-      },
-      {
-        mode: 'master',
-        label: t('accounts.tilePresetMaster'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="19" height="19" rx="1.4" fill="currentColor" fill-opacity="0.22"/><rect x="22.5" y="1.5" width="10" height="5.2" rx="1"/><rect x="22.5" y="8.4" width="10" height="5.2" rx="1"/><rect x="22.5" y="15.3" width="10" height="5.2" rx="1"/></svg>`,
-      },
-      {
-        mode: 'custom-grid',
-        label: t('accounts.tilePresetCustomGrid'),
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="6.5" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/><rect x="9.8" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="1.5" width="6.1" height="8.5" rx="0.9"/><rect x="1.5" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="9.8" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="12" width="6.1" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/></svg>`,
-      },
-      {
-        mode: 'fixed',
-        label: t('accounts.tilePresetFixed'),
-        fullWidth: true,
-        svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="31" height="19" rx="1.5" stroke-dasharray="2 2" opacity="0.45"/><rect x="3.5" y="3.5" width="10" height="7" rx="1" fill="currentColor" fill-opacity="0.22"/><rect x="15" y="3.5" width="10" height="7" rx="1"/></svg>`,
-      },
-    ];
+    const getSelectedMon = () => {
+      if (selectedMonitor >= 0) return monitors.find((m) => m.index === selectedMonitor) || monitors[0] || null;
+      return monitors.find((m) => m.primary) || monitors[0] || null;
+    };
+
+    const buildPresetsHtml = () => {
+      const mon = getSelectedMon();
+      const isPortrait = mon?.aspectClass === 'portrait';
+      const masterSvg = isPortrait
+        ? `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="31" height="12" rx="1.4" fill="currentColor" fill-opacity="0.22"/><rect x="1.5" y="15.2" width="9.3" height="5.3" rx="1"/><rect x="12.3" y="15.2" width="9.3" height="5.3" rx="1"/><rect x="23.2" y="15.2" width="9.3" height="5.3" rx="1"/></svg>`
+        : `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="19" height="19" rx="1.4" fill="currentColor" fill-opacity="0.22"/><rect x="22.5" y="1.5" width="10" height="5.2" rx="1"/><rect x="22.5" y="8.4" width="10" height="5.2" rx="1"/><rect x="22.5" y="15.3" width="10" height="5.2" rx="1"/></svg>`;
+      const presets = [
+        {
+          mode: 'auto',
+          label: t('accounts.tilePresetAuto'),
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14" height="9" rx="1.5" fill="currentColor" fill-opacity="0.22"/><rect x="18.5" y="1.5" width="14" height="9" rx="1.5"/><rect x="1.5" y="12.5" width="14" height="8" rx="1.5"/><rect x="18.5" y="12.5" width="14" height="8" rx="1.5" fill="currentColor" fill-opacity="0.18"/></svg>`,
+        },
+        {
+          mode: 'grid:2x2',
+          label: t('accounts.tilePreset2x2Full'),
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="1.5" width="14.5" height="8.5" rx="1.2"/><rect x="1.5" y="12" width="14.5" height="8.5" rx="1.2"/><rect x="18" y="12" width="14.5" height="8.5" rx="1.2"/></svg>`,
+        },
+        {
+          mode: 'grid:3x2',
+          label: t('accounts.tilePreset3x2Full'),
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="12.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="23.5" y="1.5" width="9" height="8.5" rx="1"/><rect x="1.5" y="12" width="9" height="8.5" rx="1"/><rect x="12.5" y="12" width="9" height="8.5" rx="1"/><rect x="23.5" y="12" width="9" height="8.5" rx="1"/></svg>`,
+        },
+        {
+          mode: 'grid:3x3',
+          label: t('accounts.tilePreset3x3Full'),
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="1.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="8.5" width="9" height="5" rx="0.8"/><rect x="1.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="12.5" y="15.5" width="9" height="5" rx="0.8"/><rect x="23.5" y="15.5" width="9" height="5" rx="0.8"/></svg>`,
+        },
+        {
+          mode: 'master',
+          label: t('accounts.tilePresetMaster'),
+          svg: masterSvg,
+        },
+        {
+          mode: 'custom-grid',
+          label: t('accounts.tilePresetCustomGrid'),
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="6.5" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/><rect x="9.8" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="1.5" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="1.5" width="6.1" height="8.5" rx="0.9"/><rect x="1.5" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="9.8" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="18.1" y="12" width="6.5" height="8.5" rx="0.9"/><rect x="26.4" y="12" width="6.1" height="8.5" rx="0.9" fill="currentColor" fill-opacity="0.2"/></svg>`,
+        },
+        {
+          mode: 'fixed',
+          label: t('accounts.tilePresetFixed'),
+          fullWidth: true,
+          svg: `<svg class="grid-preset-svg" viewBox="0 0 34 22" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="1.5" width="31" height="19" rx="1.5" stroke-dasharray="2 2" opacity="0.45"/><rect x="3.5" y="3.5" width="10" height="7" rx="1" fill="currentColor" fill-opacity="0.22"/><rect x="15" y="3.5" width="10" height="7" rx="1"/></svg>`,
+        },
+      ];
+      return presets
+        .map(
+          (pr) => `
+          <button type="button" class="grid-preset-card ${selectedMode === pr.mode ? 'active' : ''}" data-tile-mode="${pr.mode}" ${pr.fullWidth ? 'style="grid-column:span 2;"' : ''}>
+            ${pr.svg}
+            <span class="grid-preset-label">${escapeHtml(pr.label)}</span>
+          </button>`
+        )
+        .join('');
+    };
+
+    const monOptions = [
+      `<option value="-1" ${selectedMonitor === -1 ? 'selected' : ''}>${escapeHtml(t('accounts.tileMonitorActive'))}</option>`,
+      ...monitors.map((m) => {
+        const dpiPct = Math.round((m.dpiScale || 1) * 100);
+        const tag = m.primary ? ` · ${t('accounts.tileMonitorPrimary')}` : '';
+        return `<option value="${m.index}" ${selectedMonitor === m.index ? 'selected' : ''}>#${m.index + 1} ${escapeHtml(m.workW + '×' + m.workH)} · ${dpiPct}% · ${escapeHtml(m.aspectClass || 'standard')}${escapeHtml(tag)}</option>`;
+      }),
+      ...(monitors.length > 1
+        ? [`<option value="-2" ${selectedMonitor === -2 ? 'selected' : ''}>${escapeHtml(t('accounts.tileMonitorSpanAll'))} (${monitors.length})</option>`]
+        : []),
+    ].join('');
 
     openPopover(
-      e.currentTarget,
+      anchor,
       `
-        <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:7px;">${icon('grid', 15)} ${escapeHtml(t('accounts.tileTitle'))}</div>
-        <div class="grid-presets-grid">
-          ${presets
-            .map(
-              (pr) => `
-            <button type="button" class="grid-preset-card ${selectedMode === pr.mode ? 'active' : ''}" data-tile-mode="${pr.mode}" ${pr.fullWidth ? 'style="grid-column:span 2;"' : ''}>
-              ${pr.svg}
-              <span class="grid-preset-label">${escapeHtml(pr.label)}</span>
-            </button>`
-            )
-            .join('')}
+        <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;justify-content:space-between;gap:7px;">
+          <span style="display:inline-flex;align-items:center;gap:7px;">${icon('grid', 15)} ${escapeHtml(t('accounts.tileTitle'))}</span>
+          <span class="badge mono" id="pop-mon-badge">${escapeHtml(selectedMonitor === -2 ? `All (${monitors.length})` : getSelectedMon() ? `${getSelectedMon().workW}×${getSelectedMon().workH}` : 'Auto')}</span>
         </div>
+        <div class="form-group">
+          <label class="form-label" for="pop-tile-monitor">${escapeHtml(t('accounts.tileMonitorLabel'))}</label>
+          <select id="pop-tile-monitor" class="select">${monOptions}</select>
+        </div>
+        <div class="grid-presets-grid" id="pop-grid-presets">${buildPresetsHtml()}</div>
         <div class="form-row-2 ${selectedMode === 'custom-grid' ? '' : 'hidden'}" id="pop-tile-custom-grid-row">
           <div class="form-group">
             <label class="form-label">${escapeHtml(t('accounts.tileCols'))}</label>
@@ -690,6 +723,10 @@ function bindAccountsEvents(container) {
       (panel) => {
         const customGridRow = panel.querySelector('#pop-tile-custom-grid-row');
         const fixedRow = panel.querySelector('#pop-tile-fixed-row');
+        const presetsHost = panel.querySelector('#pop-grid-presets');
+        const monBadge = panel.querySelector('#pop-mon-badge');
+        const monSel = panel.querySelector('#pop-tile-monitor');
+
         const resolveEffectiveMode = () => {
           if (selectedMode === 'custom-grid') {
             const c = Math.max(1, Math.min(8, Math.round(Number(panel.querySelector('#pop-tile-cols')?.value || 4))));
@@ -706,26 +743,40 @@ function bindAccountsEvents(container) {
           const gap = Number(panel.querySelector('#pop-tile-gap')?.value ?? 6);
           const corner = Number(panel.querySelector('#pop-tile-corner')?.value || 0);
           state.settings = await invoke('settings_save', {
-            patch: { tileMode: effectiveMode, tileWidth: width, tileHeight: height, tileGap: gap, tileCorner: corner },
+            patch: { tileMode: effectiveMode, tileMonitor: selectedMonitor, tileWidth: width, tileHeight: height, tileGap: gap, tileCorner: corner },
           });
           const ids = state.instances.map((i) => i.accountId);
-          const res = await invoke('roblox_tile', { accountIds: ids, width, height, corner, gap, append: false, mode: effectiveMode });
+          const res = await invoke('roblox_tile', { accountIds: ids, width, height, corner, gap, append: false, mode: effectiveMode, monitor: selectedMonitor });
           showToast({ kind: 'success', title: t('accounts.tileWindows'), message: `${res.placed} windows · ${effectiveMode}` });
           closePopover();
         };
 
-        panel.querySelectorAll('[data-tile-mode]').forEach((b) => {
-          b.addEventListener('click', () => {
-            selectedMode = b.dataset.tileMode;
-            panel.querySelectorAll('[data-tile-mode]').forEach((x) => x.classList.toggle('active', x.dataset.tileMode === selectedMode));
-            customGridRow?.classList.toggle('hidden', selectedMode !== 'custom-grid');
-            fixedRow?.classList.toggle('hidden', selectedMode !== 'fixed');
+        const bindPresetClicks = () => {
+          presetsHost?.querySelectorAll('[data-tile-mode]').forEach((b) => {
+            b.addEventListener('click', () => {
+              selectedMode = b.dataset.tileMode;
+              presetsHost.querySelectorAll('[data-tile-mode]').forEach((x) => x.classList.toggle('active', x.dataset.tileMode === selectedMode));
+              customGridRow?.classList.toggle('hidden', selectedMode !== 'custom-grid');
+              fixedRow?.classList.toggle('hidden', selectedMode !== 'fixed');
+            });
+            b.addEventListener('dblclick', () => {
+              selectedMode = b.dataset.tileMode;
+              applyTile();
+            });
           });
-          b.addEventListener('dblclick', () => {
-            selectedMode = b.dataset.tileMode;
-            applyTile();
-          });
+        };
+
+        monSel?.addEventListener('change', () => {
+          selectedMonitor = Number(monSel.value);
+          const mon = getSelectedMon();
+          if (monBadge) monBadge.textContent = selectedMonitor === -2 ? `All (${monitors.length})` : mon ? `${mon.workW}×${mon.workH}` : 'Auto';
+          if (presetsHost) {
+            presetsHost.innerHTML = buildPresetsHtml();
+            bindPresetClicks();
+          }
         });
+
+        bindPresetClicks();
         panel.querySelector('#pop-do-tile')?.addEventListener('click', applyTile);
         panel.querySelector('#pop-do-untile')?.addEventListener('click', async () => {
           const res = await invoke('roblox_untile');
@@ -755,6 +806,13 @@ function bindAccountsEvents(container) {
             <input type="range" id="pop-ram-lock-mb" class="lb-slider" min="200" max="400" step="10" value="${s.ramLockMb || 200}" />
             <span class="mono" style="font-size:11.5px;min-width:48px;text-align:right;" id="pop-ram-lock-val">${s.ramLockMb || 200}MB</span>
           </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:10px;background:var(--glass-input);border:1px solid var(--glass-border);">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;">
+            <span style="display:inline-flex;align-items:center;gap:5px;">${icon('cpu', 13)} ${escapeHtml(t('accounts.bgCpuCapShort'))}</span>
+            <span class="mono" id="pop-bg-cpu-val">${(s.bgCpuCapPercent ?? 15) === 0 ? escapeHtml(t('accounts.offLabel')) : `${s.bgCpuCapPercent ?? 15}%`}</span>
+          </div>
+          <input type="range" id="pop-bg-cpu-cap" class="lb-slider" min="0" max="50" step="5" value="${Math.min(50, s.bgCpuCapPercent ?? 15)}" />
         </div>
         <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
           <div>
@@ -796,13 +854,37 @@ function bindAccountsEvents(container) {
             <span class="lb-switch-track"><span class="lb-switch-thumb"></span></span>
           </span>
         </label>
-        <div style="display:flex;gap:7px;margin-top:4px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm btn-soft" style="flex:1;" id="pop-clear-standby">${icon('ram', 14)} ${escapeHtml(t('accounts.clearStandbyRam'))}</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:4px;">
+          <button type="button" class="btn btn-sm btn-soft" id="pop-minimize-inactive">${icon('minimize2', 14)} ${escapeHtml(t('accounts.minimizeInactive'))}</button>
+          <button type="button" class="btn btn-sm btn-soft" id="pop-clear-standby">${icon('ram', 14)} ${escapeHtml(t('accounts.clearStandbyRam'))}</button>
           <button type="button" class="btn btn-sm" id="pop-trim-now">${icon('zap', 14)} ${escapeHtml(t('accounts.trimNow'))}</button>
           <button type="button" class="btn btn-sm" id="pop-clear-cache">${icon('trash', 14)} Cache</button>
         </div>
       `,
       (panel) => {
+        syncAllSliders(panel);
+        const popCpuSlider = panel.querySelector('#pop-bg-cpu-cap');
+        const popCpuVal = panel.querySelector('#pop-bg-cpu-val');
+        popCpuSlider?.addEventListener('input', () => {
+          const v = Number(popCpuSlider.value);
+          if (popCpuVal) popCpuVal.textContent = v === 0 ? t('accounts.offLabel') : `${v}%`;
+          popCpuSlider.style.setProperty('--fill', `${(v / 50) * 100}%`);
+        });
+        popCpuSlider?.addEventListener('change', async () => {
+          const raw = Number(popCpuSlider.value);
+          const bgCpuCapPercent = raw === 0 ? 0 : Math.max(10, raw);
+          state.settings = await invoke('settings_save', { patch: { bgCpuCapPercent } });
+          notify('settings');
+        });
+        panel.querySelector('#pop-minimize-inactive')?.addEventListener('click', async () => {
+          try {
+            const res = await invoke('roblox_minimize_inactive');
+            showToast({ kind: 'success', title: t('accounts.minimizeInactive'), message: `${res?.minimized || 0} windows` });
+          } catch (err) {
+            showToast({ kind: 'error', title: t('accounts.minimizeInactive'), message: String(err?.message || err) });
+          }
+          closePopover();
+        });
         const popRamSlider = panel.querySelector('#pop-ram-lock-mb');
         const popRamVal = panel.querySelector('#pop-ram-lock-val');
         popRamSlider?.addEventListener('input', () => {
@@ -908,6 +990,7 @@ function bindAccountsEvents(container) {
       gap: s.tileGap,
       append: false,
       mode: s.tileMode || 'auto',
+      monitor: s.tileMonitor ?? -1,
     });
     showToast({ kind: 'success', title: t('accounts.tileSelected'), message: `${res.placed} tiled` });
   });

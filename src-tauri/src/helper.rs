@@ -9,9 +9,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::state::CropRegion;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub index: i32,
+    pub name: String,
+    pub primary: bool,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_w: i32,
+    pub work_h: i32,
+    pub dpi_scale: f64,
+    pub aspect_class: String,
+}
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const HELPER_BYTES: &[u8] = include_bytes!("../resources/RobloxNative.exe");
@@ -336,6 +351,11 @@ impl NativeHelper {
         Ok(raw.trim() == "1")
     }
 
+    pub async fn monitors(&self) -> Result<Vec<MonitorInfo>, String> {
+        let raw = self.send("monitors", Duration::from_secs(4)).await?;
+        Ok(parse_monitors_payload(&raw))
+    }
+
     pub async fn tile(
         &self,
         pids: &[u32],
@@ -345,19 +365,21 @@ impl NativeHelper {
         gap: u32,
         append: bool,
         mode: &str,
+        monitor: i32,
     ) -> Result<usize, String> {
         let list: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
         let app_flag = if append { 1 } else { 0 };
         let norm_mode = normalize_tile_mode(mode);
         let cmd = format!(
-            "tile|{}|{}|{}|{}|{}|{}|{}",
+            "tile|{}|{}|{}|{}|{}|{}|{}|{}",
             list.join(","),
             width,
             height,
             corner,
             gap,
             app_flag,
-            norm_mode
+            norm_mode,
+            monitor
         );
         let raw = self.send(&cmd, Duration::from_secs(8)).await?;
         Ok(raw.trim().parse().unwrap_or(0))
@@ -434,6 +456,41 @@ impl NativeHelper {
         self.ready.store(false, Ordering::Relaxed);
         self.mutex_held.store(false, Ordering::Relaxed);
     }
+}
+
+pub fn parse_monitors_payload(raw: &str) -> Vec<MonitorInfo> {
+    let mut out = Vec::new();
+    for entry in raw.split(';') {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(',').collect();
+        if parts.len() < 9 {
+            continue;
+        }
+        let Ok(index) = parts[0].trim().parse::<i32>() else { continue };
+        let name = parts[1].trim().to_string();
+        let primary = parts[2].trim() == "1";
+        let work_x = parts[3].trim().parse::<i32>().unwrap_or(0);
+        let work_y = parts[4].trim().parse::<i32>().unwrap_or(0);
+        let work_w = parts[5].trim().parse::<i32>().unwrap_or(1920);
+        let work_h = parts[6].trim().parse::<i32>().unwrap_or(1040);
+        let dpi_scale = parts[7].trim().parse::<f64>().unwrap_or(1.0);
+        let aspect_class = parts[8].trim().to_string();
+        out.push(MonitorInfo {
+            index,
+            name,
+            primary,
+            work_x,
+            work_y,
+            work_w,
+            work_h,
+            dpi_scale,
+            aspect_class,
+        });
+    }
+    out
 }
 
 pub fn normalize_tile_mode(mode: &str) -> String {
@@ -529,5 +586,18 @@ mod tests {
         assert_eq!(normalize_tile_mode("grid:9x0"), "grid:8x1");
         assert_eq!(normalize_tile_mode("grid:bad"), "auto");
         assert_eq!(normalize_tile_mode(""), "auto");
+    }
+
+    #[test]
+    fn parses_multi_monitor_payload_with_negative_coords() {
+        let raw = "0,DISPLAY1,1,0,0,1920,1040,1.25,standard;1,DISPLAY2,0,-1080,-200,1080,1920,1.00,portrait";
+        let mons = parse_monitors_payload(raw);
+        assert_eq!(mons.len(), 2);
+        assert_eq!(mons[0].index, 0);
+        assert!(mons[0].primary);
+        assert!((mons[0].dpi_scale - 1.25).abs() < 1e-6);
+        assert_eq!(mons[1].work_x, -1080);
+        assert_eq!(mons[1].work_y, -200);
+        assert_eq!(mons[1].aspect_class, "portrait");
     }
 }

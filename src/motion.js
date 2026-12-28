@@ -14,8 +14,12 @@ let motionConfig = {
   cursorSpotlight: true,
 };
 
+export function isOsReducedMotion() {
+  return Boolean(REDUCED_MQ.matches);
+}
+
 export function isReducedMotion() {
-  return motionConfig.reducedMotion || motionConfig.style === 'off' || REDUCED_MQ.matches;
+  return Boolean(motionConfig.reducedMotion || motionConfig.style === 'off');
 }
 
 export function applyMotionSettings(settings) {
@@ -100,6 +104,7 @@ export function moveSubtabPill(barEl, pillEl, targetBtn, prevRect = null) {
 
 // ---------- 2. Directional 3D-Depth Tab Transitions + Stagger Cascade ----------
 let activeTransitionCleanup = null;
+const staggerTimers = new WeakMap();
 
 export function applyStaggerCascade(container) {
   if (!container || isReducedMotion()) return;
@@ -108,9 +113,15 @@ export function applyStaggerCascade(container) {
     const delay = Math.min(idx * 28, 280);
     el.style.setProperty('--stagger-delay', `${delay}ms`);
   });
+  clearTimeout(staggerTimers.get(container));
   container.classList.remove('stagger-animate');
   container.offsetHeight;
   container.classList.add('stagger-animate');
+  // Clear forwards-fill transform layer once cascade settles so WebView2 hit-testing stays crisp
+  staggerTimers.set(
+    container,
+    setTimeout(() => container.classList.remove('stagger-animate'), Math.round(680 / motionConfig.speed))
+  );
 }
 
 export function transitionTabs(fromPanel, toPanel, dir = 1) {
@@ -181,6 +192,7 @@ export function initCursorSpotlight() {
     'pointermove',
     (e) => {
       if (!motionConfig.cursorSpotlight || isReducedMotion()) return;
+      if (document.getElementById('lb-select-menu')) return;
       lastEvent = e;
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
@@ -197,7 +209,7 @@ export function initCursorSpotlight() {
   );
 }
 
-// ---------- 4. 60fps Blue Moon Weed & Mana Particle Canvas ----------
+// ---------- 4. GPU-Light Offscreen-Sprite Blue Moon Weed & Mana Particle Canvas ----------
 class ManaParticleEngine {
   constructor() {
     this.canvas = null;
@@ -210,6 +222,8 @@ class ManaParticleEngine {
     this._lastFrameTime = 0;
     this.windowBlurred = false;
     this.palette = ['#67B8FF', '#E8C374', '#DCEBFF'];
+    this.orbSprites = [];
+    this.petalSprites = [];
   }
 
   init(canvas) {
@@ -230,7 +244,6 @@ class ManaParticleEngine {
       this.windowBlurred = false;
       this.syncState();
     });
-    REDUCED_MQ.addEventListener?.('change', () => this.syncState());
     this.syncState();
   }
 
@@ -243,6 +256,44 @@ class ManaParticleEngine {
     this.ecoThrottled = Boolean(throttled);
   }
 
+  _buildSprite(color, isPetal) {
+    const size = 32;
+    const half = size / 2;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d');
+    if (!g) return c;
+
+    // Soft radial glow halo (baked once — zero runtime shadowBlur!)
+    const grad = g.createRadialGradient(half, half, 1, half, half, half);
+    grad.addColorStop(0, color);
+    grad.addColorStop(0.38, color);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = 0.42;
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(half, half, half, 0, Math.PI * 2);
+    g.fill();
+
+    // Crisp core shape
+    g.globalAlpha = 1;
+    g.fillStyle = color;
+    if (isPetal) {
+      g.translate(half, half);
+      g.beginPath();
+      g.moveTo(0, -8.5);
+      g.quadraticCurveTo(5.8, 0, 0, 8.5);
+      g.quadraticCurveTo(-5.8, 0, 0, -8.5);
+      g.fill();
+    } else {
+      g.beginPath();
+      g.arc(half, half, 4.2, 0, Math.PI * 2);
+      g.fill();
+    }
+    return c;
+  }
+
   refreshPalette() {
     const cs = getComputedStyle(document.documentElement);
     this.palette = [
@@ -250,6 +301,8 @@ class ManaParticleEngine {
       cs.getPropertyValue('--particle-2').trim() || '#E8C374',
       cs.getPropertyValue('--particle-3').trim() || '#DCEBFF',
     ];
+    this.orbSprites = this.palette.map((c) => this._buildSprite(c, false));
+    this.petalSprites = this.palette.map((c) => this._buildSprite(c, true));
   }
 
   resize() {
@@ -285,6 +338,7 @@ class ManaParticleEngine {
   }
 
   syncState() {
+    document.body.classList.toggle('window-blurred', Boolean(this.windowBlurred || document.hidden));
     const shouldRun = Boolean(
       this.canvas &&
         motionConfig.manaParticles &&
@@ -332,28 +386,16 @@ class ManaParticleEngine {
         continue;
       }
 
-      const color = this.palette[p.colorIdx] || '#67B8FF';
+      const sprite = p.isPetal ? this.petalSprites[p.colorIdx] : this.orbSprites[p.colorIdx];
+      if (!sprite) continue;
+      const drawSize = p.isPetal ? p.r * 5.2 : p.r * 6.5;
+      const half = drawSize / 2;
+
       ctx.save();
       ctx.globalAlpha = p.alpha * (0.78 + 0.22 * Math.sin(p.swayPhase * 1.6));
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = p.isPetal ? 10 : 7;
-
-      if (p.isPetal) {
-        // Stylized Blue Moon Weed glowing petal
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.angle);
-        ctx.beginPath();
-        ctx.moveTo(0, -p.r * 1.4);
-        ctx.quadraticCurveTo(p.r * 0.95, 0, 0, p.r * 1.4);
-        ctx.quadraticCurveTo(-p.r * 0.95, 0, 0, -p.r * 1.4);
-        ctx.fill();
-      } else {
-        // Twilight mana mote
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.translate(p.x, p.y);
+      if (p.isPetal) ctx.rotate(p.angle);
+      ctx.drawImage(sprite, -half, -half, drawSize, drawSize);
       ctx.restore();
     }
 
@@ -362,6 +404,209 @@ class ManaParticleEngine {
 }
 
 export const manaEngine = new ManaParticleEngine();
+
+// ---------- 4b. Tactile LiquidBounce Click Ripple (Strict-CSP Safe) ----------
+export function initClickRipple() {
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (isReducedMotion()) return;
+      const btn = e.target?.closest?.('.btn-primary, .btn-soft');
+      if (!btn || btn.disabled) return;
+      const rect = btn.getBoundingClientRect();
+      const size = Math.max(rect.width, rect.height) * 1.35;
+      const span = document.createElement('span');
+      span.className = 'lb-ripple';
+      span.style.width = `${size}px`;
+      span.style.height = `${size}px`;
+      span.style.left = `${e.clientX - rect.left - size / 2}px`;
+      span.style.top = `${e.clientY - rect.top - size / 2}px`;
+      btn.appendChild(span);
+      setTimeout(() => span.remove(), 460);
+    },
+    { passive: true }
+  );
+}
+
+// ---------- 4c. In-DOM Glass Dropdown for <select.select> (Fixes WebView2 Frameless Native Popup Bug) ----------
+let activeSelectEl = null;
+let activeSelectCleanup = null;
+
+export function closeCustomSelect() {
+  if (activeSelectCleanup) {
+    activeSelectCleanup();
+    activeSelectCleanup = null;
+  }
+  if (activeSelectEl) {
+    activeSelectEl.classList.remove('lb-select-open');
+    activeSelectEl.setAttribute('aria-expanded', 'false');
+    activeSelectEl = null;
+  }
+  document.getElementById('lb-select-menu')?.remove();
+}
+
+function openCustomSelect(sel) {
+  if (!sel || sel.disabled) return;
+  if (activeSelectEl === sel && document.getElementById('lb-select-menu')) {
+    closeCustomSelect();
+    return;
+  }
+  closeCustomSelect();
+
+  const opts = Array.from(sel.options || []);
+  if (!opts.length) return;
+
+  activeSelectEl = sel;
+  sel.classList.add('lb-select-open');
+  sel.setAttribute('aria-expanded', 'true');
+
+  const menu = document.createElement('div');
+  menu.id = 'lb-select-menu';
+  menu.className = 'lb-select-menu';
+  menu.setAttribute('role', 'listbox');
+
+  let activeIdx = Math.max(0, opts.findIndex((o) => o.selected));
+
+  menu.innerHTML = opts
+    .map(
+      (o, idx) => `
+      <button type="button" class="lb-select-opt ${o.selected ? 'selected' : ''} ${idx === activeIdx ? 'focused' : ''}" role="option" aria-selected="${o.selected ? 'true' : 'false'}" data-opt-idx="${idx}" ${o.disabled ? 'disabled' : ''}>
+        <span class="lb-select-opt-label">${escapeHtml(o.textContent || '')}</span>
+        ${o.selected ? `<span class="lb-select-opt-check">${icon('check', 13)}</span>` : ''}
+      </button>`
+    )
+    .join('');
+
+  document.body.appendChild(menu);
+
+  // Position cleanly in zoomed or standard CSS coordinates, flipping upward if near bottom
+  const zoom = parseFloat(document.documentElement.style.zoom) || 1;
+  const r = sel.getBoundingClientRect();
+  const minW = Math.max(160, r.width / zoom);
+  menu.style.minWidth = `${minW.toFixed(1)}px`;
+  menu.style.maxWidth = `${Math.max(minW, 340).toFixed(1)}px`;
+
+  const mRect = menu.getBoundingClientRect();
+  const mW = mRect.width / zoom;
+  const mH = mRect.height / zoom;
+  const vw = window.innerWidth / zoom;
+  const vh = window.innerHeight / zoom;
+
+  let left = r.left / zoom;
+  if (left + mW > vw - 10) left = Math.max(10, vw - mW - 10);
+  let top = r.bottom / zoom + 5;
+  if (top + mH > vh - 10 && r.top / zoom - mH - 5 >= 10) {
+    top = r.top / zoom - mH - 5;
+  }
+  menu.style.left = `${Math.max(10, left).toFixed(1)}px`;
+  menu.style.top = `${Math.max(10, top).toFixed(1)}px`;
+
+  const syncFocusHighlight = () => {
+    menu.querySelectorAll('.lb-select-opt').forEach((b, i) => {
+      b.classList.toggle('focused', i === activeIdx);
+      if (i === activeIdx) b.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  const commitIndex = (idx) => {
+    const chosen = opts[idx];
+    if (!chosen || chosen.disabled) return;
+    const changed = sel.value !== chosen.value;
+    sel.value = chosen.value;
+    closeCustomSelect();
+    sel.focus();
+    if (changed) {
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+
+  menu.addEventListener('mousedown', (ev) => {
+    // Prevent native blur before click commits
+    ev.preventDefault();
+  });
+  menu.addEventListener('click', (ev) => {
+    const btn = ev.target?.closest?.('[data-opt-idx]');
+    if (!btn) return;
+    commitIndex(Number(btn.dataset.optIdx));
+  });
+  menu.addEventListener('pointermove', (ev) => {
+    const btn = ev.target?.closest?.('[data-opt-idx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.optIdx);
+    if (idx !== activeIdx) {
+      activeIdx = idx;
+      syncFocusHighlight();
+    }
+  });
+
+  const onOutside = (ev) => {
+    if (menu.contains(ev.target) || sel.contains(ev.target)) return;
+    closeCustomSelect();
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape' || ev.key === 'Tab') {
+      ev.preventDefault();
+      closeCustomSelect();
+      sel.focus();
+    } else if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      activeIdx = (activeIdx + 1) % opts.length;
+      syncFocusHighlight();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      activeIdx = (activeIdx - 1 + opts.length) % opts.length;
+      syncFocusHighlight();
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      commitIndex(activeIdx);
+    }
+  };
+  const onScroll = (ev) => {
+    if (ev.target === menu || menu.contains(ev.target)) return;
+    closeCustomSelect();
+  };
+  const onResize = () => closeCustomSelect();
+
+  document.addEventListener('pointerdown', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onResize, { passive: true });
+  activeSelectCleanup = () => {
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onResize);
+  };
+}
+
+export function initCustomSelects() {
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button !== 0) return;
+      const sel = e.target?.closest?.('select.select');
+      if (!sel || sel.disabled) return;
+      e.preventDefault();
+      sel.focus();
+      openCustomSelect(sel);
+    },
+    true
+  );
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (document.getElementById('lb-select-menu')) return;
+      const sel = e.target?.closest?.('select.select');
+      if (!sel || sel.disabled) return;
+      if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        openCustomSelect(sel);
+      }
+    },
+    true
+  );
+}
 
 // ---------- 5. LiquidBounce HUD Notification Stack ----------
 const TOAST_ICONS = {

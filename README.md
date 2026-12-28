@@ -16,8 +16,9 @@
 - **Auto-Relaunch & Watchdog 3 lớp**: Tự phát hiện crash, treo cửa sổ (freeze), hoặc mất kết nối (disconnect/kick) và tự mở lại tài khoản theo độ trễ thông minh.
 - **Game hot Roblox**: Khám phá 60+ game đang chơi nhiều, xu hướng, mới nổi có đầy đủ ảnh bìa, duyệt server công khai và đặt Place ID / link VIP Server hàng loạt.
 - **Mixer & Tiện ích**: Chỉnh FPS Cap / FPS Lock Guard (hỗ trợ cả Global & VNG XML), đồ họa, FastFlags preset, Anti-AFK tự động, xếp lưới cửa sổ (Window Tiling), gửi ảnh theo dõi định kỳ qua Discord Webhook.
-- **Smart Window Grid (`Auto-Fit` / `2×2` / `3×2` / `3×3` / `Master + Stack` / `Custom Grid 1–8 × 1–8` / `Mini Farm`)**: Xếp lưới trực quan phủ khít màn hình, tự khôi phục cửa sổ thu nhỏ/ẩn, không giật hay kéo lại cửa sổ khi bạn focus/phóng to.
-- **6 hình nền Frieren & Tùy chỉnh GUI cá nhân**: Tích hợp 6 hình nền Frieren động (kèm 3 nền mới: *Đêm Đèn Lồng Aureole*, *Thư Viện Ma Đạo Thư*, *Nguyệt Thực Hoa Lam*), animation **LiquidBounce Nextgen**, tải ảnh nền riêng, màu nhấn (Accent), kính mờ, bo góc thẻ, tỉ lệ giao diện và tên app.
+- **Khóa trần CPU nền (Windows Job Object) + Ưu tiên E-Core + GPU Saver**: Giới hạn trần CPU cứng ở tầng kernel (`10–80%`, tự mở khóa tức thì khi focus tab), ưu tiên E-Core trên CPU Intel Hybrid, chống bão Page-Fault dưới khóa RAM 200 MB, nút 1-click **Thu nhỏ tab nền** / tự thu nhỏ tab rảnh để đưa GPU 3D nền về ~0%, và đồng hồ đo GPU thực đa adapter.
+- **Smart Multi-Screen Window Grid**: Hỗ trợ nhiều màn hình (`Tự động`, chọn từng màn kèm độ phân giải & DPI%, hoặc `Trải đều tất cả màn hình`), tự thích nghi màn hình dọc (Portrait), Ultrawide `21:9` / `32:9`, laptop `1366×768` và Mixed-DPI.
+- **6 hình nền Frieren, Hiệu ứng LiquidBounce siêu nhẹ & Frieren Glass Dropdown**: Tích hợp 6 hình nền Frieren động, hạt Mana dùng offscreen-sprite (~0% GPU WebView2), banner 1-click khôi phục hiệu ứng, menu chọn Glass Dropdown vẽ trong DOM mượt mà trên WebView2, và tùy chỉnh GUI cá nhân.
 
 ---
 
@@ -25,7 +26,7 @@
 
 ### 1. Bộ cài đặt Windows (Khuyên dùng — có Tự động cập nhật)
 1. Vào mục **[Releases](https://github.com/senzdadev/Frieren-Manager-Roblox/releases/latest)**.
-2. Tải tệp **`FrierenManager_1.0.2_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
+2. Tải tệp **`FrierenManager_1.0.3_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
 3. Từ các phiên bản sau, mở app và bấm **Cài đặt → Chung → Kiểm tra cập nhật** (hoặc chờ thông báo tự hiện) để nâng cấp ngay trong app.
 
 ### 2. Bản chạy ngay (Portable)

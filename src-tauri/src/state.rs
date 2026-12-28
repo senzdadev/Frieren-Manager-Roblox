@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.2";
+pub const APP_VERSION: &str = "1.0.3";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
 
@@ -215,6 +215,8 @@ pub struct AppSettings {
     pub tile_gap: u32,
     #[serde(default = "default_tile_mode")]
     pub tile_mode: String,
+    #[serde(default = "default_tile_monitor")]
+    pub tile_monitor: i32,
     #[serde(default = "default_true")]
     pub graphics_auto: bool,
     #[serde(default = "default_graphics_level")]
@@ -303,6 +305,13 @@ pub struct AppSettings {
     pub ram_lock_enabled: bool,
     #[serde(default = "default_ram_lock_mb")]
     pub ram_lock_mb: u32,
+    // V9 CPU Hard Cap, Hybrid E-Cores & Background GPU Saver
+    #[serde(default = "default_bg_cpu_cap_percent")]
+    pub bg_cpu_cap_percent: u32,
+    #[serde(default = "default_true")]
+    pub prefer_e_cores_bg: bool,
+    #[serde(default)]
+    pub auto_minimize_bg_sec: u32,
     // V6 Snapshot for clean restore when toggling Headless / Anti-Overload OFF
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perf_mode_snapshot: Option<PerfModeSnapshot>,
@@ -330,6 +339,7 @@ impl Default for AppSettings {
             tile_corner: 0,
             tile_gap: default_tile_gap(),
             tile_mode: default_tile_mode(),
+            tile_monitor: default_tile_monitor(),
             graphics_auto: true,
             graphics_level: default_graphics_level(),
             fps_unlimited: false,
@@ -372,6 +382,9 @@ impl Default for AppSettings {
             custom_wallpaper_data: String::new(),
             ram_lock_enabled: false,
             ram_lock_mb: default_ram_lock_mb(),
+            bg_cpu_cap_percent: default_bg_cpu_cap_percent(),
+            prefer_e_cores_bg: true,
+            auto_minimize_bg_sec: 0,
             perf_mode_snapshot: None,
         }
     }
@@ -637,6 +650,12 @@ fn default_tile_gap() -> u32 {
 fn default_tile_mode() -> String {
     "auto".to_string()
 }
+fn default_tile_monitor() -> i32 {
+    -1
+}
+fn default_bg_cpu_cap_percent() -> u32 {
+    15
+}
 fn default_graphics_level() -> u32 {
     3
 }
@@ -722,6 +741,10 @@ mod tests {
         assert!(!s.ram_lock_enabled);
         assert_eq!(s.ram_lock_mb, 200);
         assert_eq!(s.tile_mode, "auto");
+        assert_eq!(s.tile_monitor, -1);
+        assert_eq!(s.bg_cpu_cap_percent, 15);
+        assert!(s.prefer_e_cores_bg);
+        assert_eq!(s.auto_minimize_bg_sec, 0);
     }
 
     #[test]

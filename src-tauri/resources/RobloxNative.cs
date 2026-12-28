@@ -210,6 +210,7 @@ internal static class Daemon
                 case "capture":      HandleCapture(id, p); break;
                 case "preview":      HandlePreview(id, p); break;
                 case "tile":         HandleTile(id, p); break;
+                case "monitors":     Protocol.Reply(id, WindowLayout.ListMonitors()); break;
                 case "winmode":      HandleWinMode(id, p); break;
                 case "fgpid":        HandleFgPid(id); break;
                 case "health":       HandleHealth(id, p); break;
@@ -464,11 +465,13 @@ internal static class Daemon
         string mode = (Protocol.Arg(p, 8) ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(mode))
             mode = (w <= 0 || h <= 0) ? "auto" : "fixed";
-        w = w <= 0 ? 0 : Math.Max(160, Math.Min(w, 3840));
-        h = h <= 0 ? 0 : Math.Max(90, Math.Min(h, 2160));
+        int monitor;
+        if (!Protocol.TryParseInt(Protocol.Arg(p, 9), out monitor)) monitor = -1;
+        w = w <= 0 ? 0 : Math.Max(120, Math.Min(w, 7680));
+        h = h <= 0 ? 0 : Math.Max(75, Math.Min(h, 4320));
         corner = Math.Max(0, Math.Min(corner, 3));
         gap = Math.Max(0, Math.Min(gap, 64));
-        int placed = WindowLayout.Tile(pids, w, h, corner, gap, append == 1, mode);
+        int placed = WindowLayout.Tile(pids, w, h, corner, gap, append == 1, mode, monitor);
         if (placed > 0) _layoutKeep.Start(WindowLayout.KeepLoop);
         Protocol.Reply(id, placed.ToString(CultureInfo.InvariantCulture));
     }
@@ -1812,12 +1815,122 @@ internal static class WindowLayout
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT placement);
     [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT placement);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEXW
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)]
+    static extern bool GetMonitorInfoEx(IntPtr monitor, ref MONITORINFOEXW info);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+    const uint MONITORINFOF_PRIMARY = 1;
+    const int MDT_EFFECTIVE_DPI = 0;
+
+    class MonEntry
+    {
+        public IntPtr Handle;
+        public string Name;
+        public bool Primary;
+        public RECT Work;
+        public double DpiScale;
+        public string AspectClass;
+    }
+
+    static string ClassifyAspect(int w, int h)
+    {
+        if (h > w) return "portrait";
+        double ratio = (double)w / Math.Max(1, h);
+        if (ratio >= 2.1) return "ultrawide";
+        if (w <= 1400 || h <= 820) return "compact";
+        return "standard";
+    }
+
+    static double ReadMonitorDpiScale(IntPtr hMon)
+    {
+        try
+        {
+            uint dx, dy;
+            if (GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out dx, out dy) == 0 && dx >= 48 && dx <= 480)
+                return dx / 96.0;
+        }
+        catch { }
+        return 1.0;
+    }
+
+    static List<MonEntry> EnumMonitors()
+    {
+        var list = new List<MonEntry>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr hMon, IntPtr hdc, ref RECT rc, IntPtr data)
+        {
+            MONITORINFOEXW mi = new MONITORINFOEXW();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEXW));
+            if (GetMonitorInfoEx(hMon, ref mi))
+            {
+                int w = Math.Max(1, mi.rcWork.Right - mi.rcWork.Left);
+                int h = Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top);
+                string dev = (mi.szDevice ?? "DISPLAY").Replace(@"\\.\", "").Replace(",", "").Replace(";", "").Trim();
+                if (string.IsNullOrEmpty(dev)) dev = "DISPLAY";
+                list.Add(new MonEntry
+                {
+                    Handle = hMon,
+                    Name = dev,
+                    Primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                    Work = mi.rcWork,
+                    DpiScale = ReadMonitorDpiScale(hMon),
+                    AspectClass = ClassifyAspect(w, h)
+                });
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        list.Sort(delegate(MonEntry a, MonEntry b)
+        {
+            if (a.Primary != b.Primary) return a.Primary ? -1 : 1;
+            int cmpX = a.Work.Left.CompareTo(b.Work.Left);
+            if (cmpX != 0) return cmpX;
+            return a.Work.Top.CompareTo(b.Work.Top);
+        });
+        return list;
+    }
+
+    public static string ListMonitors()
+    {
+        var mons = EnumMonitors();
+        var sb = new StringBuilder(128);
+        for (int i = 0; i < mons.Count; i++)
+        {
+            MonEntry m = mons[i];
+            int w = Math.Max(1, m.Work.Right - m.Work.Left);
+            int h = Math.Max(1, m.Work.Bottom - m.Work.Top);
+            if (i > 0) sb.Append(';');
+            sb.Append(i.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(m.Name).Append(',')
+              .Append(m.Primary ? '1' : '0').Append(',')
+              .Append(m.Work.Left.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(m.Work.Top.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(w.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(h.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(m.DpiScale.ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+              .Append(m.AspectClass);
+        }
+        return sb.ToString();
+    }
 
     const int GWL_STYLE = -16;
     const long WS_POPUP = 0x80000000L, WS_CAPTION = 0xC00000L, WS_THICKFRAME = 0x40000L, WS_SYSMENU = 0x80000L;
@@ -1843,11 +1956,15 @@ internal static class WindowLayout
     static void FreeResize(IntPtr hwnd, int x, int y, int w, int h, bool keepPlace)
     {
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE | (keepPlace ? SWP_NOMOVE : 0);
-        // Above Roblox's 800x600 min-track size, plain SetWindowPos avoids caption flicker/focus jitter
-        if (w >= 816 && h >= 639)
+        // Try plain SetWindowPos first; only fall back to WS_POPUP borderless trick when Roblox min-track clamps size
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags);
+        RECT after;
+        if (GetWindowRect(hwnd, out after))
         {
-            SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags);
-            return;
+            int aw = after.Right - after.Left;
+            int ah = after.Bottom - after.Top;
+            if (Math.Abs(aw - w) <= 4 && Math.Abs(ah - h) <= 4)
+                return;
         }
         long style = StyleOf(hwnd);
         SetStyle(hwnd, Borderless(style));
@@ -1867,8 +1984,8 @@ internal static class WindowLayout
         lock (_sync)
         {
             if (!IsWindow(hwnd) || WindowFocus.IsIconic(hwnd) || IsHungAppWindow(hwnd)) return false;
-            cw = Math.Max(160, Math.Min(cw, 1280));
-            ch = Math.Max(90, Math.Min(ch, 720));
+            cw = Math.Max(120, Math.Min(cw, 1280));
+            ch = Math.Max(75, Math.Min(ch, 720));
             if ((StyleOf(hwnd) & WS_MAXIMIZE) != 0) WindowFocus.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             RECT win, client;
             if (!GetWindowRect(hwnd, out win) || !GetClientRect(hwnd, out client)) return false;
@@ -1879,7 +1996,7 @@ internal static class WindowLayout
         }
     }
 
-    static bool PlaceWindow(IntPtr h, int seenLeft, int seenTop, int visW, int visH)
+    static bool PlaceWindow(IntPtr h, int seenLeft, int seenTop, int visW, int visH, IntPtr targetMonitor)
     {
         if (!_before.ContainsKey(h))
         {
@@ -1889,6 +2006,7 @@ internal static class WindowLayout
         }
         if ((StyleOf(h) & WS_MAXIMIZE) != 0) WindowFocus.ShowWindow(h, SW_SHOWNOACTIVATE);
 
+        IntPtr origMon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         RECT win, client;
         if (!GetWindowRect(h, out win) || !GetClientRect(h, out client)) return false;
         int frameW = Math.Max(0, (win.Right - win.Left) - (client.Right - client.Left));
@@ -1904,12 +2022,39 @@ internal static class WindowLayout
             insetB = Math.Max(0, win.Bottom - seen.Bottom);
         }
 
-        int outerW = Math.Max(160, visW + insetL + insetR);
-        int outerH = Math.Max(90, visH + insetT + insetB);
-        int clientW = Math.Max(120, outerW - frameW);
-        int clientH = Math.Max(80, outerH - frameH);
+        int outerW = Math.Max(120, visW + insetL + insetR);
+        int outerH = Math.Max(75, visH + insetT + insetB);
+        int clientW = Math.Max(100, outerW - frameW);
+        int clientH = Math.Max(65, outerH - frameH);
         int x = seenLeft - insetL, y = seenTop - insetT;
         FreeResize(h, x, y, outerW, outerH, false);
+
+        // Second pass when crossing monitors to settle mixed-DPI WM_DPICHANGED frame/size adjustments
+        if (targetMonitor != IntPtr.Zero && origMon != targetMonitor)
+        {
+            Thread.Sleep(25);
+            if (GetWindowRect(h, out win) && GetClientRect(h, out client))
+            {
+                frameW = Math.Max(0, (win.Right - win.Left) - (client.Right - client.Left));
+                frameH = Math.Max(0, (win.Bottom - win.Top) - (client.Bottom - client.Top));
+                insetL = insetT = insetR = insetB = 0;
+                if (DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, out seen, Marshal.SizeOf(typeof(RECT))) == 0)
+                {
+                    insetL = Math.Max(0, seen.Left - win.Left);
+                    insetT = Math.Max(0, seen.Top - win.Top);
+                    insetR = Math.Max(0, win.Right - seen.Right);
+                    insetB = Math.Max(0, win.Bottom - seen.Bottom);
+                }
+                outerW = Math.Max(120, visW + insetL + insetR);
+                outerH = Math.Max(75, visH + insetT + insetB);
+                clientW = Math.Max(100, outerW - frameW);
+                clientH = Math.Max(65, outerH - frameH);
+                x = seenLeft - insetL;
+                y = seenTop - insetT;
+                FreeResize(h, x, y, outerW, outerH, false);
+            }
+        }
+
         _kept[h] = new int[] { clientW, clientH };
         return true;
     }
@@ -1930,8 +2075,46 @@ internal static class WindowLayout
 
     static void AutoGridDims(int n, int areaW, int areaH, out int cols, out int rows)
     {
-        if (n <= 1) { cols = 1; rows = 1; }
-        else if (n == 2) { cols = 2; rows = 1; }
+        if (n <= 1) { cols = 1; rows = 1; return; }
+        double aspect = (double)areaW / Math.Max(1, areaH);
+
+        // Portrait monitor (height > width): prefer vertical stacks
+        if (areaH > areaW)
+        {
+            if (n <= 3) { cols = 1; rows = n; }
+            else if (n <= 6) { cols = 2; rows = (n + 1) / 2; }
+            else if (n <= 8) { cols = 2; rows = 4; }
+            else if (n <= 12) { cols = 3; rows = (n + 2) / 3; }
+            else
+            {
+                cols = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(n * aspect)));
+                rows = Math.Max(1, (int)Math.Ceiling((double)n / cols));
+            }
+            return;
+        }
+
+        // Ultrawide / Super-ultrawide monitor (21:9, 32:9): prefer wider horizontal strips
+        if (aspect >= 2.1)
+        {
+            if (aspect >= 3.0)
+            {
+                if (n <= 4) { cols = n; rows = 1; return; }
+                if (n <= 8) { cols = 4; rows = 2; return; }
+                if (n <= 12) { cols = 6; rows = 2; return; }
+            }
+            else
+            {
+                if (n <= 3) { cols = n; rows = 1; return; }
+                if (n == 4) { cols = 2; rows = 2; return; }
+                if (n <= 6) { cols = 3; rows = 2; return; }
+                if (n <= 8) { cols = 4; rows = 2; return; }
+                if (n <= 10) { cols = 5; rows = 2; return; }
+                if (n <= 12) { cols = 4; rows = 3; return; }
+            }
+        }
+
+        // Standard / Compact landscape
+        if (n == 2) { cols = 2; rows = 1; }
         else if (n <= 4) { cols = 2; rows = 2; }
         else if (n <= 6) { cols = 3; rows = 2; }
         else if (n <= 8) { cols = 4; rows = 2; }
@@ -1940,13 +2123,223 @@ internal static class WindowLayout
         else if (n <= 16) { cols = 4; rows = 4; }
         else
         {
-            double aspect = (double)areaW / Math.Max(1, areaH);
             cols = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(n * aspect)));
             rows = Math.Max(1, (int)Math.Ceiling((double)n / cols));
         }
     }
 
-    public static int Tile(List<int> pids, int cw, int ch, int corner, int gap, bool append, string mode)
+    static int TileOnMonitor(List<IntPtr> wins, MonEntry mon, int cw, int ch, int corner, int gap, bool append, string normMode, int slotOffset)
+    {
+        if (wins.Count == 0) return 0;
+        RECT work = mon.Work;
+        int areaW = Math.Max(1, work.Right - work.Left);
+        int areaH = Math.Max(1, work.Bottom - work.Top);
+        bool fromRight = corner == 1 || corner == 3, fromBottom = corner == 2 || corner == 3;
+        bool isCompact = areaW <= 1400 || areaH <= 820;
+        int minCellW = isCompact ? 120 : 160;
+        int minCellH = isCompact ? 75 : 90;
+        int placed = 0;
+
+        if (normMode == "master")
+        {
+            if (wins.Count == 1)
+            {
+                try
+                {
+                    if (PlaceWindow(wins[0], work.Left + gap, work.Top + gap, Math.Max(minCellW, areaW - gap * 2), Math.Max(minCellH, areaH - gap * 2), mon.Handle))
+                    {
+                        _slot[wins[0]] = slotOffset;
+                        placed++;
+                    }
+                }
+                catch (Exception ex) { Protocol.Warn("Tile(master): " + ex.Message); }
+                return placed;
+            }
+
+            bool isPortrait = areaH > areaW;
+            if (isPortrait)
+            {
+                // Portrait master: Top 62% master, Bottom 38% alt stack
+                int usableH = Math.Max(200, areaH - gap * 3);
+                int masterH = (int)Math.Round(usableH * 0.62);
+                int stackH = Math.Max(minCellH, usableH - masterH);
+                int masterW = Math.Max(minCellW, areaW - gap * 2);
+                int masterY = fromBottom ? work.Bottom - gap - masterH : work.Top + gap;
+                int stackY = fromBottom ? work.Top + gap : masterY + masterH + gap;
+
+                try
+                {
+                    if (PlaceWindow(wins[0], work.Left + gap, masterY, masterW, masterH, mon.Handle))
+                    {
+                        _slot[wins[0]] = slotOffset;
+                        placed++;
+                    }
+                }
+                catch (Exception ex) { Protocol.Warn("Tile(master0p): " + ex.Message); }
+
+                int alts = wins.Count - 1;
+                int sRows = alts <= 3 ? 1 : 2;
+                int sCols = Math.Max(1, (int)Math.Ceiling((double)alts / sRows));
+                int cellW = Math.Max(minCellW, (masterW - gap * (sCols - 1)) / sCols);
+                int cellH = Math.Max(minCellH, (stackH - gap * (sRows - 1)) / sRows);
+
+                for (int i = 0; i < alts; i++)
+                {
+                    IntPtr h = wins[i + 1];
+                    int c = i % sCols, r = i / sCols;
+                    int x = work.Left + gap + c * (cellW + gap);
+                    int y = stackY + r * (cellH + gap);
+                    try
+                    {
+                        if (PlaceWindow(h, x, y, cellW, cellH, mon.Handle))
+                        {
+                            _slot[h] = slotOffset + i + 1;
+                            placed++;
+                        }
+                    }
+                    catch (Exception ex) { Protocol.Warn("Tile(stackp): " + ex.Message); }
+                }
+                return placed;
+            }
+
+            // Landscape master: Ultrawide 55%/45%, Standard 62%/38%
+            double ratio = (double)areaW / Math.Max(1, areaH);
+            double masterShare = ratio >= 2.1 ? 0.55 : 0.62;
+            int usableW = Math.Max(320, areaW - gap * 3);
+            int masterW2 = (int)Math.Round(usableW * masterShare);
+            int stackW = Math.Max(minCellW, usableW - masterW2);
+            int masterH2 = Math.Max(180, areaH - gap * 2);
+            int masterX = fromRight ? work.Right - gap - masterW2 : work.Left + gap;
+            int stackX = fromRight ? work.Left + gap : masterX + masterW2 + gap;
+
+            try
+            {
+                if (PlaceWindow(wins[0], masterX, work.Top + gap, masterW2, masterH2, mon.Handle))
+                {
+                    _slot[wins[0]] = slotOffset;
+                    placed++;
+                }
+            }
+            catch (Exception ex) { Protocol.Warn("Tile(master0): " + ex.Message); }
+
+            int alts2 = wins.Count - 1;
+            int sCols2 = alts2 <= 4 ? 1 : 2;
+            int sRows2 = Math.Max(1, (int)Math.Ceiling((double)alts2 / sCols2));
+            int cellW2 = Math.Max(minCellW, (stackW - gap * (sCols2 - 1)) / sCols2);
+            int cellH2 = Math.Max(minCellH, (masterH2 - gap * (sRows2 - 1)) / sRows2);
+
+            for (int i = 0; i < alts2; i++)
+            {
+                IntPtr h = wins[i + 1];
+                int c = i % sCols2, r = i / sCols2;
+                int x = stackX + c * (cellW2 + gap);
+                int y = work.Top + gap + r * (cellH2 + gap);
+                try
+                {
+                    if (PlaceWindow(h, x, y, cellW2, cellH2, mon.Handle))
+                    {
+                        _slot[h] = slotOffset + i + 1;
+                        placed++;
+                    }
+                }
+                catch (Exception ex) { Protocol.Warn("Tile(stack): " + ex.Message); }
+            }
+            return placed;
+        }
+
+        int gridCols = 1, gridRows = 1;
+        if (normMode == "auto" || TryParseGridMode(normMode, out gridCols, out gridRows))
+        {
+            if (normMode == "auto")
+                AutoGridDims(wins.Count, areaW, areaH, out gridCols, out gridRows);
+            int visW = Math.Max(minCellW, (areaW - gap * (gridCols + 1)) / gridCols);
+            int visH = Math.Max(minCellH, (areaH - gap * (gridRows + 1)) / gridRows);
+            int perScreen = Math.Max(1, gridCols * gridRows);
+
+            for (int i = 0; i < wins.Count; i++)
+            {
+                IntPtr h = wins[i];
+                int slot = i % perScreen;
+                int col = slot % gridCols, row = slot / gridCols;
+                int seenLeft = fromRight
+                    ? work.Right - gap - visW - col * (visW + gap)
+                    : work.Left + gap + col * (visW + gap);
+                int seenTop = fromBottom
+                    ? work.Bottom - gap - visH - row * (visH + gap)
+                    : work.Top + gap + row * (visH + gap);
+                try
+                {
+                    if (PlaceWindow(h, seenLeft, seenTop, visW, visH, mon.Handle))
+                    {
+                        _slot[h] = slotOffset + i;
+                        placed++;
+                    }
+                }
+                catch (Exception ex) { Protocol.Warn("Tile(grid): " + ex.Message); }
+            }
+            return placed;
+        }
+
+        // Fixed-size mode (anchored to corner with outer margin `gap`)
+        if (cw <= 0) cw = 420;
+        if (ch <= 0) ch = 260;
+        IntPtr first = wins[0];
+        RECT win0, client0;
+        if (!GetWindowRect(first, out win0) || !GetClientRect(first, out client0)) return 0;
+        int frameW0 = Math.Max(0, (win0.Right - win0.Left) - (client0.Right - client0.Left));
+        int frameH0 = Math.Max(0, (win0.Bottom - win0.Top) - (client0.Bottom - client0.Top));
+        int insetL0 = 0, insetT0 = 0, insetR0 = 0, insetB0 = 0;
+        RECT seen0;
+        if (DwmGetWindowAttribute(first, DWMWA_EXTENDED_FRAME_BOUNDS, out seen0, Marshal.SizeOf(typeof(RECT))) == 0)
+        {
+            insetL0 = Math.Max(0, seen0.Left - win0.Left);
+            insetT0 = Math.Max(0, seen0.Top - win0.Top);
+            insetR0 = Math.Max(0, win0.Right - seen0.Right);
+            insetB0 = Math.Max(0, win0.Bottom - seen0.Bottom);
+        }
+        int fixedVisW = Math.Max(minCellW, cw + frameW0 - insetL0 - insetR0);
+        int fixedVisH = Math.Max(minCellH, ch + frameH0 - insetT0 - insetB0);
+        int cols = Math.Max(1, (areaW - gap) / (fixedVisW + gap));
+        int rows = Math.Max(1, (areaH - gap) / (fixedVisH + gap));
+        int perScr = Math.Max(1, cols * rows);
+
+        var taken = new HashSet<int>();
+        if (append)
+            foreach (KeyValuePair<IntPtr, int> kv in _slot)
+                if (IsWindow(kv.Key) && _kept.ContainsKey(kv.Key)) taken.Add(kv.Value);
+
+        for (int i = 0; i < wins.Count; i++)
+        {
+            IntPtr h = wins[i];
+            int cell = slotOffset + i;
+            if (append)
+            {
+                cell = 0;
+                while (taken.Contains(cell)) cell++;
+                taken.Add(cell);
+            }
+            int slot = cell % perScr;
+            int col = slot % cols, row = slot / cols;
+            int seenLeft = fromRight
+                ? work.Right - gap - fixedVisW - col * (fixedVisW + gap)
+                : work.Left + gap + col * (fixedVisW + gap);
+            int seenTop = fromBottom
+                ? work.Bottom - gap - fixedVisH - row * (fixedVisH + gap)
+                : work.Top + gap + row * (fixedVisH + gap);
+            try
+            {
+                if (PlaceWindow(h, seenLeft, seenTop, fixedVisW, fixedVisH, mon.Handle))
+                {
+                    _slot[h] = cell;
+                    placed++;
+                }
+            }
+            catch (Exception ex) { Protocol.Warn("Tile(fixed): " + ex.Message); }
+        }
+        return placed;
+    }
+
+    public static int Tile(List<int> pids, int cw, int ch, int corner, int gap, bool append, string mode, int monitor)
     {
         lock (_sync)
         {
@@ -1970,15 +2363,6 @@ internal static class WindowLayout
             if (wins.Count == 0) return 0;
             if (restoredAny) Thread.Sleep(50);
 
-            IntPtr first = wins[0];
-            MONITORINFO mi = new MONITORINFO();
-            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-            if (!GetMonitorInfo(MonitorFromWindow(first, MONITOR_DEFAULTTONEAREST), ref mi)) return 0;
-            int areaW = mi.rcWork.Right - mi.rcWork.Left, areaH = mi.rcWork.Bottom - mi.rcWork.Top;
-            bool fromRight = corner == 1 || corner == 3, fromBottom = corner == 2 || corner == 3;
-
-            int placed = 0;
-
             if (normMode == "master")
             {
                 // Promote currently focused Roblox window to master slot 0 if present
@@ -1989,152 +2373,66 @@ internal static class WindowLayout
                     wins.RemoveAt(fgIdx);
                     wins.Insert(0, fg);
                 }
-
-                if (wins.Count == 1)
-                {
-                    try
-                    {
-                        if (PlaceWindow(wins[0], mi.rcWork.Left + gap, mi.rcWork.Top + gap, areaW - gap * 2, areaH - gap * 2))
-                        {
-                            _slot[wins[0]] = 0;
-                            placed++;
-                        }
-                    }
-                    catch (Exception ex) { Protocol.Warn("Tile(master): " + ex.Message); }
-                    return placed;
-                }
-
-                int usableW = Math.Max(320, areaW - gap * 3);
-                int masterW = (int)Math.Round(usableW * 0.62);
-                int stackW = Math.Max(160, usableW - masterW);
-                int masterH = Math.Max(180, areaH - gap * 2);
-                int masterX = fromRight ? mi.rcWork.Right - gap - masterW : mi.rcWork.Left + gap;
-                int stackX = fromRight ? mi.rcWork.Left + gap : masterX + masterW + gap;
-
-                try
-                {
-                    if (PlaceWindow(wins[0], masterX, mi.rcWork.Top + gap, masterW, masterH))
-                    {
-                        _slot[wins[0]] = 0;
-                        placed++;
-                    }
-                }
-                catch (Exception ex) { Protocol.Warn("Tile(master0): " + ex.Message); }
-
-                int alts = wins.Count - 1;
-                int sCols = alts <= 4 ? 1 : 2;
-                int sRows = Math.Max(1, (int)Math.Ceiling((double)alts / sCols));
-                int cellW = Math.Max(160, (stackW - gap * (sCols - 1)) / sCols);
-                int cellH = Math.Max(90, (masterH - gap * (sRows - 1)) / sRows);
-
-                for (int i = 0; i < alts; i++)
-                {
-                    IntPtr h = wins[i + 1];
-                    int c = i % sCols, r = i / sCols;
-                    int x = stackX + c * (cellW + gap);
-                    int y = mi.rcWork.Top + gap + r * (cellH + gap);
-                    try
-                    {
-                        if (PlaceWindow(h, x, y, cellW, cellH))
-                        {
-                            _slot[h] = i + 1;
-                            placed++;
-                        }
-                    }
-                    catch (Exception ex) { Protocol.Warn("Tile(stack): " + ex.Message); }
-                }
-                return placed;
             }
 
-            int gridCols = 1, gridRows = 1;
-            if (normMode == "auto" || TryParseGridMode(normMode, out gridCols, out gridRows))
+            var mons = EnumMonitors();
+            if (mons.Count == 0)
             {
-                if (normMode == "auto")
-                    AutoGridDims(wins.Count, areaW, areaH, out gridCols, out gridRows);
-                int visW = Math.Max(160, (areaW - gap * (gridCols + 1)) / gridCols);
-                int visH = Math.Max(90, (areaH - gap * (gridRows + 1)) / gridRows);
-                int perScreen = Math.Max(1, gridCols * gridRows);
-
-                for (int i = 0; i < wins.Count; i++)
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                IntPtr hMon = MonitorFromWindow(wins[0], MONITOR_DEFAULTTONEAREST);
+                if (!GetMonitorInfo(hMon, ref mi)) return 0;
+                int fw = Math.Max(1, mi.rcWork.Right - mi.rcWork.Left);
+                int fh = Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top);
+                mons.Add(new MonEntry
                 {
-                    IntPtr h = wins[i];
-                    int slot = i % perScreen;
-                    int col = slot % gridCols, row = slot / gridCols;
-                    int seenLeft = fromRight
-                        ? mi.rcWork.Right - gap - visW - col * (visW + gap)
-                        : mi.rcWork.Left + gap + col * (visW + gap);
-                    int seenTop = fromBottom
-                        ? mi.rcWork.Bottom - gap - visH - row * (visH + gap)
-                        : mi.rcWork.Top + gap + row * (visH + gap);
-                    try
-                    {
-                        if (PlaceWindow(h, seenLeft, seenTop, visW, visH))
-                        {
-                            _slot[h] = i;
-                            placed++;
-                        }
-                    }
-                    catch (Exception ex) { Protocol.Warn("Tile(grid): " + ex.Message); }
-                }
-                return placed;
+                    Handle = hMon,
+                    Name = "DISPLAY1",
+                    Primary = true,
+                    Work = mi.rcWork,
+                    DpiScale = ReadMonitorDpiScale(hMon),
+                    AspectClass = ClassifyAspect(fw, fh)
+                });
             }
 
-            // Fixed-size mode (anchored to corner with outer margin `gap`)
-            if (cw <= 0) cw = 420;
-            if (ch <= 0) ch = 260;
-            RECT win0, client0;
-            if (!GetWindowRect(first, out win0) || !GetClientRect(first, out client0)) return 0;
-            int frameW0 = Math.Max(0, (win0.Right - win0.Left) - (client0.Right - client0.Left));
-            int frameH0 = Math.Max(0, (win0.Bottom - win0.Top) - (client0.Bottom - client0.Top));
-            int insetL0 = 0, insetT0 = 0, insetR0 = 0, insetB0 = 0;
-            RECT seen0;
-            if (DwmGetWindowAttribute(first, DWMWA_EXTENDED_FRAME_BOUNDS, out seen0, Marshal.SizeOf(typeof(RECT))) == 0)
+            // Span All Displays (monitor == -2) across multiple monitors
+            if (monitor == -2 && mons.Count > 1)
             {
-                insetL0 = Math.Max(0, seen0.Left - win0.Left);
-                insetT0 = Math.Max(0, seen0.Top - win0.Top);
-                insetR0 = Math.Max(0, win0.Right - seen0.Right);
-                insetB0 = Math.Max(0, win0.Bottom - seen0.Bottom);
+                int total = wins.Count;
+                int mCount = mons.Count;
+                int basePer = total / mCount;
+                int extra = total % mCount;
+                int cursor = 0;
+                int totalPlaced = 0;
+                for (int miIdx = 0; miIdx < mCount && cursor < total; miIdx++)
+                {
+                    int take = basePer + (miIdx < extra ? 1 : 0);
+                    if (take <= 0) continue;
+                    var slice = wins.GetRange(cursor, take);
+                    // On secondary monitors in master mode, tile alts as auto grid so primary holds master
+                    string subMode = (normMode == "master" && miIdx > 0) ? "auto" : normMode;
+                    totalPlaced += TileOnMonitor(slice, mons[miIdx], cw, ch, corner, gap, append, subMode, cursor);
+                    cursor += take;
+                }
+                return totalPlaced;
             }
-            int fixedVisW = Math.Max(160, cw + frameW0 - insetL0 - insetR0);
-            int fixedVisH = Math.Max(90, ch + frameH0 - insetT0 - insetB0);
-            int cols = Math.Max(1, (areaW - gap) / (fixedVisW + gap));
-            int rows = Math.Max(1, (areaH - gap) / (fixedVisH + gap));
-            int perScr = Math.Max(1, cols * rows);
 
-            var taken = new HashSet<int>();
-            if (append)
-                foreach (KeyValuePair<IntPtr, int> kv in _slot)
-                    if (IsWindow(kv.Key) && _kept.ContainsKey(kv.Key)) taken.Add(kv.Value);
-
-            for (int i = 0; i < wins.Count; i++)
+            // Pick target monitor: -1 = active monitor of first window; >=0 = specific index (fallback Primary 0)
+            MonEntry target = mons[0];
+            if (monitor == -1)
             {
-                IntPtr h = wins[i];
-                int cell = i;
-                if (append)
+                IntPtr activeMon = MonitorFromWindow(wins[0], MONITOR_DEFAULTTONEAREST);
+                for (int i = 0; i < mons.Count; i++)
                 {
-                    cell = 0;
-                    while (taken.Contains(cell)) cell++;
-                    taken.Add(cell);
+                    if (mons[i].Handle == activeMon) { target = mons[i]; break; }
                 }
-                int slot = cell % perScr;
-                int col = slot % cols, row = slot / cols;
-                int seenLeft = fromRight
-                    ? mi.rcWork.Right - gap - fixedVisW - col * (fixedVisW + gap)
-                    : mi.rcWork.Left + gap + col * (fixedVisW + gap);
-                int seenTop = fromBottom
-                    ? mi.rcWork.Bottom - gap - fixedVisH - row * (fixedVisH + gap)
-                    : mi.rcWork.Top + gap + row * (fixedVisH + gap);
-                try
-                {
-                    if (PlaceWindow(h, seenLeft, seenTop, fixedVisW, fixedVisH))
-                    {
-                        _slot[h] = cell;
-                        placed++;
-                    }
-                }
-                catch (Exception ex) { Protocol.Warn("Tile(fixed): " + ex.Message); }
             }
-            return placed;
+            else if (monitor >= 0 && monitor < mons.Count)
+            {
+                target = mons[monitor];
+            }
+
+            return TileOnMonitor(wins, target, cw, ch, corner, gap, append, normMode, 0);
         }
     }
 

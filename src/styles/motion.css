@@ -144,7 +144,6 @@ body.no-particles #mana-canvas {
   overflow-x: hidden;
   padding: 20px 26px 32px;
   display: none;
-  will-change: transform, opacity, filter;
 }
 
 .tab-panel.active {
@@ -154,6 +153,7 @@ body.no-particles #mana-canvas {
 .tab-panel.animating {
   display: block;
   pointer-events: none;
+  will-change: transform, opacity, filter;
 }
 
 /* Mode A: liquid-slide (default) */
@@ -629,6 +629,50 @@ body.no-spotlight .glass-card::after {
   animation: pulseRing 2.2s ease-out infinite;
 }
 
+/* Tactile Click Ripple & Running Arcane Aura */
+.btn-primary,
+.btn-soft {
+  position: relative;
+  overflow: hidden;
+}
+
+.lb-ripple {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0) 70%);
+  transform: scale(0);
+  pointer-events: none;
+  animation: lbRipple calc(440ms * var(--motion-scale)) var(--ease-liquid) forwards;
+}
+
+@keyframes lbRipple {
+  from { transform: scale(0); opacity: 0.72; }
+  to { transform: scale(1); opacity: 0; }
+}
+
+.account-card.is-running {
+  animation: arcaneLiveAura 4.2s ease-in-out infinite alternate;
+}
+
+.stagger-animate .stagger-item.account-card.is-running {
+  animation:
+    lbCardCascade calc(320ms * var(--motion-scale)) var(--ease-liquid) calc(var(--stagger-delay, 0ms) * var(--motion-scale)) forwards,
+    arcaneLiveAura 4.2s ease-in-out 420ms infinite alternate;
+}
+
+@keyframes arcaneLiveAura {
+  from { box-shadow: var(--shadow-sm), 0 0 0 0 rgba(52, 211, 153, 0.08); }
+  to { box-shadow: var(--shadow-md), 0 0 18px rgba(52, 211, 153, 0.16); }
+}
+
+/* Pause continuous background animations when app window is blurred (0% Gaming GPU!) */
+body.window-blurred .backdrop-img,
+body.window-blurred .arcane-watermark svg,
+body.window-blurred .status-dot.live,
+body.window-blurred .account-card.is-running {
+  animation-play-state: paused !important;
+}
+
 /* ---------- 9. Reduced Motion & Off Mode ---------- */
 [data-motion="off"] *,
 body.reduced-motion *,
@@ -639,25 +683,4 @@ body.reduced-motion .arcane-watermark svg {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .backdrop-img,
-  .arcane-watermark svg,
-  .status-dot.live {
-    animation: none !important;
-  }
-  .tab-panel.exit-to-left,
-  .tab-panel.exit-to-right,
-  .tab-panel.enter-from-left,
-  .tab-panel.enter-from-right,
-  .stagger-animate .stagger-item {
-    animation: none !important;
-    opacity: 1 !important;
-    transform: none !important;
-  }
-  #nav-liquid-pill,
-  .subtab-pill {
-    transition-duration: 0.001ms !important;
-  }
 }

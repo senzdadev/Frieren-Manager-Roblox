@@ -5,7 +5,7 @@ import { invoke } from '../api.js';
 import { icon } from '../icons.js';
 import { t, setLang } from '../i18n.js';
 import { state, notify, escapeHtml, normalizeWindowMode } from '../state.js';
-import { showToast, moveSubtabPill, syncAllSliders, syncSliderFill, applyMotionSettings, manaEngine, applyStaggerCascade } from '../motion.js';
+import { showToast, moveSubtabPill, syncAllSliders, syncSliderFill, applyMotionSettings, manaEngine, applyStaggerCascade, isOsReducedMotion } from '../motion.js';
 import { openPasswordModal, openBackupModal, openConfirm } from './modals.js';
 
 let prevSettingsPillRect = null;
@@ -182,7 +182,7 @@ function renderGeneralPane(s) {
       <div class="setting-row" data-search-text="quit exit update cập nhật thoát ứng dụng">
         <div class="setting-info">
           <div class="setting-label">Frieren Manager</div>
-          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.2')}</div>
+          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.3')}</div>
         </div>
         <div class="setting-control" style="gap:8px;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-check-update">${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}</button>
@@ -355,6 +355,30 @@ function renderPerformancePane(s) {
             <option value="below_normal" ${s.backgroundCpuMode === 'below_normal' ? 'selected' : ''}>${escapeHtml(t('settings.bgCpuBelow'))}</option>
             <option value="idle" ${s.backgroundCpuMode === 'idle' ? 'selected' : ''}>${escapeHtml(t('settings.bgCpuIdle'))}</option>
           </select>
+        </div>
+      </div>
+
+      <div class="setting-row" data-search-text="${escapeHtml((t('settings.bgCpuCapPercent') + ' ' + t('settings.bgCpuCapDesc')).toLowerCase())}">
+        <div class="setting-info">
+          <div class="setting-label">${escapeHtml(t('settings.bgCpuCapPercent'))}</div>
+          <div class="setting-desc">${escapeHtml(t('settings.bgCpuCapDesc'))}</div>
+        </div>
+        <div class="setting-control" style="width:220px;">
+          <input type="range" class="lb-slider" data-setting-range="bgCpuCapPercent" min="0" max="80" step="5" value="${s.bgCpuCapPercent ?? 15}" />
+          <span class="mono" style="min-width:52px;text-align:right;" data-range-out="bgCpuCapPercent">${(s.bgCpuCapPercent ?? 15) === 0 ? escapeHtml(t('accounts.offLabel')) : `${s.bgCpuCapPercent ?? 15}%`}</span>
+        </div>
+      </div>
+
+      ${renderToggleRow('preferECoresBg', t('settings.preferECoresBg'), t('settings.preferECoresBgDesc'), s.preferECoresBg !== false)}
+
+      <div class="setting-row" data-search-text="${escapeHtml((t('settings.autoMinimizeBgSec') + ' ' + t('settings.autoMinimizeBgDesc')).toLowerCase())}">
+        <div class="setting-info">
+          <div class="setting-label">${escapeHtml(t('settings.autoMinimizeBgSec'))}</div>
+          <div class="setting-desc">${escapeHtml(t('settings.autoMinimizeBgDesc'))}</div>
+        </div>
+        <div class="setting-control" style="width:220px;">
+          <input type="range" class="lb-slider" data-setting-range="autoMinimizeBgSec" min="0" max="300" step="30" value="${s.autoMinimizeBgSec ?? 0}" />
+          <span class="mono" style="min-width:52px;text-align:right;" data-range-out="autoMinimizeBgSec">${(s.autoMinimizeBgSec ?? 0) === 0 ? escapeHtml(t('accounts.offLabel')) : `${s.autoMinimizeBgSec}s`}</span>
         </div>
       </div>
 
@@ -558,6 +582,20 @@ function renderAppearancePane(s) {
     <div class="glass-card settings-card stagger-item" style="--stagger-delay:80ms;">
       <div class="setting-label" style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">${icon('wand', 16)} ${escapeHtml(t('settings.motionTitle'))}</div>
 
+      ${
+        s.reducedMotion || s.motionStyle === 'off'
+          ? `<div class="effects-restore-banner">
+               <div style="display:flex;flex-direction:column;gap:2px;flex:1;min-width:200px;">
+                 <strong style="font-size:12.5px;color:var(--warning);">${escapeHtml(t('settings.effectsDisabledBanner'))}</strong>
+                 ${isOsReducedMotion() ? `<span style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(t('settings.effectsDisabledOsHint'))}</span>` : ''}
+               </div>
+               <button type="button" class="btn btn-sm btn-primary" id="btn-restore-full-effects">
+                 ${icon('sparkles', 14)} ${escapeHtml(t('settings.restoreFullEffectsBtn'))}
+               </button>
+             </div>`
+          : ''
+      }
+
       <div class="setting-row" data-search-text="${escapeHtml(t('settings.motionStyle').toLowerCase())}">
         <div class="setting-info"><div class="setting-label">${escapeHtml(t('settings.motionStyle'))}</div></div>
         <div class="setting-control" style="width:240px;">
@@ -749,9 +787,27 @@ function bindSettingsEvents(container) {
     });
   });
 
-  // Toggles
+  // Toggles (enabling Mana Particles / Cursor Spotlight auto-clears reducedMotion trap!)
   container.querySelectorAll('[data-setting-toggle]').forEach((cb) => {
-    cb.addEventListener('change', () => savePatch({ [cb.dataset.settingToggle]: cb.checked }));
+    cb.addEventListener('change', async () => {
+      const key = cb.dataset.settingToggle;
+      const patch = { [key]: cb.checked };
+      let reRender = key === 'reducedMotion';
+      if ((key === 'manaParticles' || key === 'cursorSpotlight') && cb.checked && state.settings.reducedMotion) {
+        patch.reducedMotion = false;
+        reRender = true;
+        showToast({ kind: 'gold', title: t('settings.motionTitle'), message: t('settings.effectsRestoredToast') });
+      }
+      await savePatch(patch, reRender);
+    });
+  });
+
+  container.querySelector('#btn-restore-full-effects')?.addEventListener('click', async () => {
+    await savePatch(
+      { reducedMotion: false, motionStyle: 'liquid-slide', manaParticles: true, cursorSpotlight: true },
+      true
+    );
+    showToast({ kind: 'gold', title: t('settings.motionTitle'), message: t('settings.effectsRestoredToast') });
   });
 
   const ramLockSlider = container.querySelector('#setting-ram-lock-mb');
@@ -806,9 +862,19 @@ function bindSettingsEvents(container) {
     renderSettingsTab(container);
   });
 
-  // Selects
+  // Selects (picking a non-'off' motionStyle auto-clears reducedMotion trap!)
   container.querySelectorAll('[data-setting-select]').forEach((sel) => {
-    sel.addEventListener('change', () => savePatch({ [sel.dataset.settingSelect]: sel.value }));
+    sel.addEventListener('change', async () => {
+      const key = sel.dataset.settingSelect;
+      const patch = { [key]: sel.value };
+      let reRender = key === 'motionStyle' && sel.value === 'off';
+      if (key === 'motionStyle' && sel.value !== 'off' && state.settings.reducedMotion) {
+        patch.reducedMotion = false;
+        reRender = true;
+        showToast({ kind: 'gold', title: t('settings.motionTitle'), message: t('settings.effectsRestoredToast') });
+      }
+      await savePatch(patch, reRender);
+    });
   });
 
   // Sliders (live preview on input, persist on change)
@@ -824,6 +890,8 @@ function bindSettingsEvents(container) {
         else if (key === 'motionSpeed') out.textContent = `${val.toFixed(1)}×`;
         else if (key === 'launchStaggerMs') out.textContent = `${val}ms`;
         else if (key === 'freezeTimeoutSec' || key === 'relaunchDelaySec' || key === 'ecoRamTrimSec') out.textContent = `${val}s`;
+        else if (key === 'autoMinimizeBgSec') out.textContent = val === 0 ? t('accounts.offLabel') : `${val}s`;
+        else if (key === 'bgCpuCapPercent') out.textContent = val === 0 ? t('accounts.offLabel') : `${val}%`;
         else if (key === 'farmFpsCap') out.textContent = `${val} FPS`;
         else if (key === 'ecoTargetRamMb') out.textContent = `${val}MB`;
         else if (key === 'launchCpuGuardPercent') out.textContent = `${val}%`;
@@ -833,7 +901,11 @@ function bindSettingsEvents(container) {
       state.settings[key] = val;
       applyVisualSettings(state.settings);
     });
-    inp.addEventListener('change', () => savePatch({ [key]: Number(inp.value) }));
+    inp.addEventListener('change', () => {
+      let val = Number(inp.value);
+      if (key === 'bgCpuCapPercent' && val > 0 && val < 10) val = 10;
+      savePatch({ [key]: val });
+    });
   });
 
   // Themes (also pairs matching wallpaper seamlessly when switching light/dark archetype)
@@ -942,7 +1014,7 @@ function bindSettingsEvents(container) {
         showToast({ kind: 'gold', title: t('settings.updateAvailableTitle', { ver: res.latestVersion }), message: res.notes || t('settings.updateAvailableDesc'), duration: 6000 });
       } else {
         btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
-        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.2'})` });
+        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.3'})` });
       }
     } catch (err) {
       btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;

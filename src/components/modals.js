@@ -4,12 +4,13 @@ import { invoke, listen } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
 import { state, notify, escapeHtml, normalizeCropRegion, normalizeWindowMode, resolveTargetSafe } from '../state.js';
-import { showToast, syncAllSliders, syncSliderFill } from '../motion.js';
+import { showToast, syncAllSliders, syncSliderFill, closeCustomSelect } from '../motion.js';
 
 let activeOutsideClick = null;
 let activeModalCleanup = null;
 
 export function closePopover() {
+  closeCustomSelect();
   const host = document.getElementById('popover-host');
   if (host) host.innerHTML = '';
   if (activeOutsideClick) {
@@ -24,6 +25,7 @@ export function closeContextMenu() {
 }
 
 export function closeModal() {
+  closeCustomSelect();
   if (activeModalCleanup) {
     try { activeModalCleanup(); } catch {}
     activeModalCleanup = null;
@@ -33,11 +35,13 @@ export function closeModal() {
 }
 
 export function closeDrawer() {
+  closeCustomSelect();
   const host = document.getElementById('drawer-host');
   if (host) host.innerHTML = '';
 }
 
 export function closeAllOverlays() {
+  closeCustomSelect();
   closeContextMenu();
   closePopover();
   closeModal();
@@ -109,6 +113,7 @@ export function openPopover(anchorEl, html, onMount) {
 
   setTimeout(() => {
     activeOutsideClick = (e) => {
+      if (e.target?.closest?.('#lb-select-menu')) return;
       if (!panel.contains(e.target) && !anchorEl.contains(e.target)) {
         closePopover();
         host.dataset.anchorId = '';

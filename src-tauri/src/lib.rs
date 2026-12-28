@@ -569,6 +569,8 @@ pub fn run() {
             commands::roblox_window_action,
             commands::roblox_tile,
             commands::roblox_untile,
+            commands::roblox_list_monitors,
+            commands::roblox_minimize_inactive,
             commands::roblox_previews,
             commands::roblox_set_volume,
             commands::roblox_trim_memory,

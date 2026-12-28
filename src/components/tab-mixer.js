@@ -294,6 +294,21 @@ function bindMixerEvents(container) {
         delete state.fflagsMeta.active[key];
       } else if (type === 'boolean' || type === 'bool') {
         state.fflagsMeta.active[key] = true;
+        // Enforce strict mutual exclusion between D3D11 and Vulkan renderer flags
+        const opposite =
+          key === 'FFlagDebugGraphicsPreferD3D11'
+            ? 'FFlagDebugGraphicsPreferVulkan'
+            : key === 'FFlagDebugGraphicsPreferVulkan'
+            ? 'FFlagDebugGraphicsPreferD3D11'
+            : null;
+        if (opposite) {
+          delete state.fflagsMeta.active[opposite];
+          const oppCb = container.querySelector(`[data-fflag-toggle="${CSS.escape(opposite)}"]`);
+          if (oppCb) {
+            oppCb.checked = false;
+            oppCb.closest('[data-fflag-row]')?.classList.remove('active');
+          }
+        }
       } else {
         state.fflagsMeta.active[key] = Number(numEl?.value ?? cb.dataset.fflagDefault ?? 0);
       }

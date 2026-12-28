@@ -16,6 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use crate::auth::{self, BrowserLoginStartResponse, QuickLoginCreateResponse, QuickLoginPollResponse};
 use crate::crypto;
 use crate::governor;
+use crate::helper::MonitorInfo;
 use crate::launcher::{self, RobloxInstall};
 use crate::mixer::{self, FFlagsResponse, MixerSnapshot};
 use crate::roblox_api::{self, GameItem, ResolvedTarget, ServerListResponse, ValidatedAccount};
@@ -106,6 +107,12 @@ pub struct PlacedResponse {
 #[serde(rename_all = "camelCase")]
 pub struct RestoredResponse {
     pub restored: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinimizedResponse {
+    pub minimized: usize,
 }
 
 #[derive(Serialize)]
@@ -441,6 +448,12 @@ pub async fn settings_save(
         .map_err(|e| format!("Invalid settings patch: {e}"))?;
     next.default_window_mode = normalize_window_mode(&next.default_window_mode).to_string();
     next.ram_lock_mb = next.ram_lock_mb.clamp(200, 400);
+    if next.bg_cpu_cap_percent > 0 {
+        next.bg_cpu_cap_percent = next.bg_cpu_cap_percent.clamp(10, 80);
+    }
+    if next.auto_minimize_bg_sec > 0 {
+        next.auto_minimize_bg_sec = next.auto_minimize_bg_sec.clamp(30, 300);
+    }
 
     storage::save_settings(&next)?;
     *state.settings.write() = next.clone();
@@ -1095,6 +1108,7 @@ pub async fn roblox_tile(
     gap: Option<u32>,
     append: Option<bool>,
     mode: Option<String>,
+    monitor: Option<i32>,
 ) -> Result<PlacedResponse, String> {
     let settings = state.settings.read().clone();
     let w = width.unwrap_or(settings.tile_width);
@@ -1107,6 +1121,7 @@ pub async fn roblox_tile(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&settings.tile_mode),
     );
+    let tile_monitor = monitor.unwrap_or(settings.tile_monitor);
 
     let (pids, tiled_ids): (Vec<u32>, Vec<String>) = {
         let map = state.instances.read();
@@ -1141,7 +1156,7 @@ pub async fn roblox_tile(
 
     let placed = state
         .helper
-        .tile(&target_pids, w, h, c, g, app_flag, &tile_mode)
+        .tile(&target_pids, w, h, c, g, app_flag, &tile_mode, tile_monitor)
         .await?;
 
     if placed > 0 && !tiled_ids.is_empty() {
@@ -1166,10 +1181,80 @@ pub async fn roblox_tile(
     state.push_log(
         "NATIVE",
         "info",
-        format!("Tiled {placed} window(s) [{tile_mode}]"),
+        format!("Tiled {placed} window(s) [{tile_mode} mon={tile_monitor}]"),
         format!("{w}x{h} corner={c} gap={g}"),
     );
     Ok(PlacedResponse { placed })
+}
+
+#[tauri::command]
+pub async fn roblox_list_monitors(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<MonitorInfo>, String> {
+    if !state.helper.is_ready() {
+        return Ok(vec![MonitorInfo {
+            index: 0,
+            name: "DISPLAY1".to_string(),
+            primary: true,
+            work_x: 0,
+            work_y: 0,
+            work_w: 1920,
+            work_h: 1040,
+            dpi_scale: 1.0,
+            aspect_class: "standard".to_string(),
+        }]);
+    }
+    state.helper.monitors().await
+}
+
+#[tauri::command]
+pub async fn roblox_minimize_inactive(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MinimizedResponse, String> {
+    if !state.helper.is_ready() {
+        return Ok(MinimizedResponse { minimized: 0 });
+    }
+    let targets: Vec<(String, u32)> = state
+        .instances
+        .read()
+        .values()
+        .filter(|i| !i.is_foreground && !i.hidden && !i.minimized)
+        .map(|i| (i.account_id.clone(), i.pid))
+        .collect();
+
+    let mut minimized = 0usize;
+    let mut minimized_ids = Vec::new();
+    for (aid, pid) in targets {
+        if state
+            .helper
+            .window_action(pid, "min", None, None)
+            .await
+            .unwrap_or(false)
+        {
+            minimized += 1;
+            minimized_ids.push(aid);
+        }
+    }
+
+    if !minimized_ids.is_empty() {
+        {
+            let mut map = state.instances.write();
+            for aid in &minimized_ids {
+                if let Some(inst) = map.get_mut(aid) {
+                    inst.minimized = true;
+                }
+            }
+        }
+        state.emit_instances();
+        state.push_log(
+            "NATIVE",
+            "info",
+            format!("Minimized {minimized} inactive background instance(s)"),
+            "",
+        );
+    }
+
+    Ok(MinimizedResponse { minimized })
 }
 
 #[tauri::command]

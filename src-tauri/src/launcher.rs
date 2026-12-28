@@ -519,6 +519,7 @@ pub async fn launch_account(
                         s.tile_gap,
                         s.tile_mode.eq_ignore_ascii_case("fixed"),
                         &s.tile_mode,
+                        s.tile_monitor,
                     )
                     .await;
             }

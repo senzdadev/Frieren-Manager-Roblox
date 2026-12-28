@@ -114,6 +114,7 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                     .instances
                     .read()
                     .values()
+                    .filter(|i| !i.minimized && !i.hidden)
                     .map(|i| (i.account_id.clone(), i.pid))
                     .collect();
                 if running.is_empty() {

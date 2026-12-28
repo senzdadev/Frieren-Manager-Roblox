@@ -1,7 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::time::Instant;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LUID};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -11,8 +14,8 @@ use windows_sys::Win32::System::Memory::{
     SetProcessWorkingSetSizeEx, QUOTA_LIMITS_HARDWS_MAX_ENABLE, QUOTA_LIMITS_HARDWS_MIN_DISABLE,
 };
 use windows_sys::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
-    PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -29,6 +32,91 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::state::SystemStats;
+
+#[repr(C)]
+struct PdhFmtCounterValueItemW {
+    sz_name: *mut u16,
+    fmt_value: PDH_FMT_COUNTERVALUE,
+}
+
+#[repr(C)]
+struct JobObjectCpuRateControlInfo {
+    control_flags: u32,
+    cpu_rate: u32,
+}
+
+#[link(name = "pdh")]
+extern "system" {
+    fn PdhGetFormattedCounterArrayW(
+        h_counter: isize,
+        dw_format: u32,
+        lpdw_buffer_size: *mut u32,
+        lpdw_item_count: *mut u32,
+        item_buffer: *mut PdhFmtCounterValueItemW,
+    ) -> u32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(lp_job_attributes: *const core::ffi::c_void, lp_name: *const u16) -> HANDLE;
+    fn AssignProcessToJobObject(h_job: HANDLE, h_process: HANDLE) -> i32;
+    fn SetInformationJobObject(
+        h_job: HANDLE,
+        job_object_info_class: u32,
+        lp_job_object_info: *const core::ffi::c_void,
+        cb_job_object_info_length: u32,
+    ) -> i32;
+    fn GetSystemCpuSetInformation(
+        information: *mut u8,
+        buffer_length: u32,
+        returned_length: *mut u32,
+        process: HANDLE,
+        flags: u32,
+    ) -> i32;
+}
+
+const PDH_MORE_DATA: u32 = 0x8000_07D2;
+const JOB_OBJECT_CPU_RATE_CONTROL_INFO_CLASS: u32 = 15;
+const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x0000_0001;
+const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x0000_0004;
+const WS_EMPTY_COOLDOWN_SECS: u64 = 12;
+
+struct WsPidState {
+    last_cap_mb: u32,
+    last_empty_at: Option<Instant>,
+}
+
+struct JobHandle(HANDLE);
+unsafe impl Send for JobHandle {}
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct CpuJobRegistry {
+    jobs: HashMap<u32, (JobHandle, u32)>,
+    unassignable: HashSet<u32>,
+}
+
+fn ws_cache() -> &'static Mutex<HashMap<u32, WsPidState>> {
+    static CACHE: OnceLock<Mutex<HashMap<u32, WsPidState>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cpu_job_registry() -> &'static Mutex<CpuJobRegistry> {
+    static REG: OnceLock<Mutex<CpuJobRegistry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        Mutex::new(CpuJobRegistry {
+            jobs: HashMap::new(),
+            unassignable: HashSet::new(),
+        })
+    })
+}
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -202,20 +290,66 @@ impl CpuGpuSampler {
             if PdhCollectQueryData(self.gpu_query) != 0 {
                 return 0.0;
             }
-            let mut val: PDH_FMT_COUNTERVALUE = zeroed();
-            if PdhGetFormattedCounterValue(
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let st1 = PdhGetFormattedCounterArrayW(
                 self.gpu_counter,
                 PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
                 null_mut(),
-                &mut val,
-            ) == 0
-            {
-                let v = val.Anonymous.doubleValue;
-                if v.is_finite() {
-                    return (v.clamp(0.0, 100.0) * 10.0).round() / 10.0;
-                }
+            );
+            if st1 != PDH_MORE_DATA || buf_size == 0 || item_count == 0 {
+                return 0.0;
             }
-            0.0
+            let mut raw = vec![0u64; (buf_size as usize).div_ceil(8)];
+            let st2 = PdhGetFormattedCounterArrayW(
+                self.gpu_counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                raw.as_mut_ptr() as *mut PdhFmtCounterValueItemW,
+            );
+            if st2 != 0 {
+                return 0.0;
+            }
+            let items = std::slice::from_raw_parts(
+                raw.as_ptr() as *const PdhFmtCounterValueItemW,
+                item_count as usize,
+            );
+            let mut per_adapter: HashMap<String, f64> = HashMap::new();
+            for item in items {
+                // Accept both PDH_CSTATUS_VALID_DATA (0) and PDH_CSTATUS_NEW_DATA (1)
+                if item.fmt_value.CStatus != 0 && item.fmt_value.CStatus != 1 {
+                    continue;
+                }
+                let v = item.fmt_value.Anonymous.doubleValue;
+                if !v.is_finite() || v <= 0.0 {
+                    continue;
+                }
+                let adapter_key = if !item.sz_name.is_null() {
+                    let mut len = 0usize;
+                    while *item.sz_name.add(len) != 0 && len < 260 {
+                        len += 1;
+                    }
+                    let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.sz_name, len));
+                    if let Some(pos) = name.find("luid_") {
+                        let tail = &name[pos..];
+                        tail.split("_phys").next().unwrap_or("default").to_string()
+                    } else {
+                        "default".to_string()
+                    }
+                } else {
+                    "default".to_string()
+                };
+                *per_adapter.entry(adapter_key).or_insert(0.0) += v;
+            }
+            let max_pct = per_adapter
+                .values()
+                .copied()
+                .fold(0.0_f64, f64::max)
+                .clamp(0.0, 100.0);
+            (max_pct * 10.0).round() / 10.0
         }
     }
 
@@ -359,9 +493,27 @@ pub fn trim_and_cap_working_set(pid: u32, soft_max_mb: Option<u32>) -> bool {
     }
 }
 
+/// Pure hysteresis + cooldown predicate to prevent 2s page-fault thrash storms.
+pub fn should_empty_working_set(
+    current_ws_mb: u64,
+    cap_mb: u32,
+    secs_since_last_empty: Option<u64>,
+) -> bool {
+    let hysteresis = if cap_mb <= 100 { 10u64 } else { 20u64 };
+    if current_ws_mb <= (cap_mb as u64).saturating_add(hysteresis) {
+        return false;
+    }
+    match secs_since_last_empty {
+        Some(secs) => secs >= WS_EMPTY_COOLDOWN_SECS,
+        None => true,
+    }
+}
+
 /// Enforces a hard physical working-set ceiling (`QUOTA_LIMITS_HARDWS_MAX_ENABLE`)
-/// without thrashing: only calls `K32EmptyWorkingSet` if current Total Working Set
-/// exceeds `max_mb`, keeping hot pages resident once locked below the ceiling.
+/// without page-fault thrashing:
+/// - Only calls `SetProcessWorkingSetSizeEx` on first apply or when `max_mb` changes.
+/// - Only calls `K32EmptyWorkingSet` when `current_ws_mb > max_mb + hysteresis` (+20 MB,
+///   or +10 MB when `max_mb <= 100`) AND at least 12s have elapsed since last empty.
 /// Returns `(cap_applied, emptied)`.
 pub fn enforce_working_set_hard_lock(pid: u32, max_mb: u32) -> (bool, bool) {
     let clamped_mb = max_mb.clamp(40, 4096);
@@ -371,27 +523,233 @@ pub fn enforce_working_set_hard_lock(pid: u32, max_mb: u32) -> (bool, bool) {
     } else {
         (16usize * 1024 * 1024).min(max_bytes / 2)
     };
+
+    let (need_cap_syscall, secs_since_empty) = {
+        let map = ws_cache().lock();
+        match map.get(&pid) {
+            Some(st) => (
+                st.last_cap_mb != clamped_mb,
+                st.last_empty_at.map(|t| t.elapsed().as_secs()),
+            ),
+            None => (true, None),
+        }
+    };
+
     let current_ws_mb = process_ram_mb(pid);
+    let need_empty = should_empty_working_set(current_ws_mb, clamped_mb, secs_since_empty);
+    if !need_cap_syscall && !need_empty {
+        return (true, false);
+    }
 
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
         if h.is_null() {
             return (false, false);
         }
-        let emptied = if current_ws_mb > clamped_mb as u64 {
+        let emptied = if need_empty {
             K32EmptyWorkingSet(h) != 0
         } else {
             false
         };
-        let cap_applied = SetProcessWorkingSetSizeEx(
-            h,
-            min_bytes,
-            max_bytes,
-            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
-        ) != 0;
+        let cap_applied = if need_cap_syscall {
+            SetProcessWorkingSetSizeEx(
+                h,
+                min_bytes,
+                max_bytes,
+                QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+            ) != 0
+        } else {
+            true
+        };
         CloseHandle(h);
+
+        if cap_applied || emptied {
+            let mut map = ws_cache().lock();
+            let entry = map.entry(pid).or_insert(WsPidState {
+                last_cap_mb: clamped_mb,
+                last_empty_at: None,
+            });
+            if cap_applied {
+                entry.last_cap_mb = clamped_mb;
+            }
+            if emptied {
+                entry.last_empty_at = Some(Instant::now());
+            }
+        }
         (cap_applied, emptied)
     }
+}
+
+pub fn prune_working_set_cache(live_pids: &[u32]) {
+    let live: HashSet<u32> = live_pids.iter().copied().collect();
+    ws_cache().lock().retain(|pid, _| live.contains(pid));
+}
+
+/// Applies or clears a per-PID Windows Job Object hard CPU rate cap.
+/// `cap_percent == 0` uncaps the process (`ControlFlags = 0`); `10..=80` enforces
+/// `JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | HARD_CAP`. Never sets `KILL_ON_JOB_CLOSE`.
+/// Returns `Ok(true)` if updated, `Ok(false)` if unchanged or unassignable (cached).
+pub fn apply_process_cpu_cap(pid: u32, cap_percent: u32) -> Result<bool, String> {
+    let norm_cap = if cap_percent == 0 {
+        0
+    } else {
+        cap_percent.clamp(10, 80)
+    };
+
+    let mut reg = cpu_job_registry().lock();
+    if reg.unassignable.contains(&pid) {
+        return Ok(false);
+    }
+
+    if let Some((job, last_cap)) = reg.jobs.get_mut(&pid) {
+        if *last_cap == norm_cap {
+            return Ok(false);
+        }
+        let info = build_cpu_rate_info(norm_cap);
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JOB_OBJECT_CPU_RATE_CONTROL_INFO_CLASS,
+                &info as *const _ as *const core::ffi::c_void,
+                size_of::<JobObjectCpuRateControlInfo>() as u32,
+            ) != 0
+        };
+        if ok {
+            *last_cap = norm_cap;
+            return Ok(true);
+        }
+        return Err(format!("SetInformationJobObject failed for PID {pid}"));
+    }
+
+    if norm_cap == 0 {
+        return Ok(false);
+    }
+
+    unsafe {
+        let h_proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if h_proc.is_null() {
+            reg.unassignable.insert(pid);
+            return Err(format!("OpenProcess denied for Job CPU cap on PID {pid}"));
+        }
+        let h_job = CreateJobObjectW(null(), null());
+        if h_job.is_null() {
+            CloseHandle(h_proc);
+            reg.unassignable.insert(pid);
+            return Err(format!("CreateJobObjectW failed for PID {pid}"));
+        }
+        let job = JobHandle(h_job);
+        let assigned = AssignProcessToJobObject(job.0, h_proc) != 0;
+        CloseHandle(h_proc);
+        if !assigned {
+            reg.unassignable.insert(pid);
+            return Err(format!("AssignProcessToJobObject refused for PID {pid}"));
+        }
+        let info = build_cpu_rate_info(norm_cap);
+        let ok = SetInformationJobObject(
+            job.0,
+            JOB_OBJECT_CPU_RATE_CONTROL_INFO_CLASS,
+            &info as *const _ as *const core::ffi::c_void,
+            size_of::<JobObjectCpuRateControlInfo>() as u32,
+        ) != 0;
+        if !ok {
+            reg.unassignable.insert(pid);
+            return Err(format!("Initial JobObjectCpuRateControl failed for PID {pid}"));
+        }
+        reg.jobs.insert(pid, (job, norm_cap));
+        Ok(true)
+    }
+}
+
+fn build_cpu_rate_info(cap_percent: u32) -> JobObjectCpuRateControlInfo {
+    if cap_percent == 0 {
+        JobObjectCpuRateControlInfo {
+            control_flags: 0,
+            cpu_rate: 0,
+        }
+    } else {
+        let clamped = cap_percent.clamp(10, 80);
+        JobObjectCpuRateControlInfo {
+            control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            cpu_rate: clamped * 100,
+        }
+    }
+}
+
+pub fn prune_cpu_jobs(live_pids: &[u32]) {
+    let live: HashSet<u32> = live_pids.iter().copied().collect();
+    let mut reg = cpu_job_registry().lock();
+    reg.jobs.retain(|pid, _| live.contains(pid));
+    reg.unassignable.retain(|pid| live.contains(pid));
+}
+
+/// Pure hybrid E-core bitmask builder from `(logical_processor_index, efficiency_class)` pairs.
+/// Returns `Some(mask)` only when `>= 2` distinct efficiency classes exist and `>= 2` logical
+/// processors belong to the minimum efficiency class (E-cores).
+pub fn compute_e_core_mask(entries: &[(u8, u8)]) -> Option<usize> {
+    if entries.len() < 4 {
+        return None;
+    }
+    let min_class = entries.iter().map(|&(_, ec)| ec).min()?;
+    let max_class = entries.iter().map(|&(_, ec)| ec).max()?;
+    if min_class == max_class {
+        return None;
+    }
+    let mut mask = 0usize;
+    let mut count = 0usize;
+    for &(lp_idx, ec) in entries {
+        if ec == min_class && (lp_idx as u32) < usize::BITS {
+            mask |= 1usize << (lp_idx as usize);
+            count += 1;
+        }
+    }
+    if count >= 2 && mask != 0 {
+        Some(mask)
+    } else {
+        None
+    }
+}
+
+/// Cached Windows hybrid E-core affinity mask via `GetSystemCpuSetInformation`.
+pub fn e_core_affinity_mask() -> Option<usize> {
+    static E_MASK: OnceLock<Option<usize>> = OnceLock::new();
+    *E_MASK.get_or_init(|| unsafe {
+        let mut needed: u32 = 0;
+        let _ = GetSystemCpuSetInformation(null_mut(), 0, &mut needed, null_mut(), 0);
+        if needed == 0 || needed > 1024 * 1024 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        if GetSystemCpuSetInformation(buf.as_mut_ptr(), needed, &mut needed, null_mut(), 0) == 0 {
+            return None;
+        }
+        let mut entries: Vec<(u8, u8)> = Vec::new();
+        let mut offset = 0usize;
+        let limit = needed as usize;
+        while offset + 20 <= limit {
+            let size = u32::from_le_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]) as usize;
+            if size < 20 || offset + size > limit {
+                break;
+            }
+            let info_type = u32::from_le_bytes([
+                buf[offset + 4],
+                buf[offset + 5],
+                buf[offset + 6],
+                buf[offset + 7],
+            ]);
+            if info_type == 0 {
+                let lp_idx = buf[offset + 14];
+                let eff_class = buf[offset + 18];
+                entries.push((lp_idx, eff_class));
+            }
+            offset += size;
+        }
+        compute_e_core_mask(&entries)
+    })
 }
 
 pub fn is_elevated() -> bool {
@@ -518,6 +876,7 @@ pub fn clear_system_ram_cache(pid_caps: &[(u32, u32)]) -> RamCacheClearResponse 
 
 /// Restores default OS working-set sizing when an instance becomes foreground/active.
 pub fn clear_working_set_cap(pid: u32) -> bool {
+    ws_cache().lock().remove(&pid);
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
         if h.is_null() {
@@ -695,5 +1054,41 @@ mod tests {
         assert!(cap_applied);
         assert!(trim_and_cap_working_set(pid, Some(128)));
         assert!(clear_working_set_cap(pid));
+    }
+
+    #[test]
+    fn working_set_hysteresis_and_cooldown_prevent_thrashing() {
+        assert!(!should_empty_working_set(201, 200, None));
+        assert!(!should_empty_working_set(220, 200, None));
+        assert!(should_empty_working_set(221, 200, None));
+        assert!(!should_empty_working_set(250, 200, Some(5)));
+        assert!(should_empty_working_set(250, 200, Some(12)));
+        assert!(!should_empty_working_set(89, 80, None));
+        assert!(should_empty_working_set(91, 80, None));
+    }
+
+    #[test]
+    fn computes_hybrid_e_core_mask_and_job_cpu_rate() {
+        let mut hybrid = Vec::new();
+        for lp in 0..12u8 {
+            hybrid.push((lp, 1));
+        }
+        for lp in 12..16u8 {
+            hybrid.push((lp, 0));
+        }
+        assert_eq!(compute_e_core_mask(&hybrid), Some(0xF000));
+
+        let homo: Vec<(u8, u8)> = (0..8u8).map(|lp| (lp, 0)).collect();
+        assert_eq!(compute_e_core_mask(&homo), None);
+
+        let capped = build_cpu_rate_info(15);
+        assert_eq!(
+            capped.control_flags,
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+        );
+        assert_eq!(capped.cpu_rate, 1500);
+        let uncapped = build_cpu_rate_info(0);
+        assert_eq!(uncapped.control_flags, 0);
+        assert_eq!(uncapped.cpu_rate, 0);
     }
 }

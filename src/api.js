@@ -132,6 +132,10 @@ const mockDB = {
     customWallpaperData: '',
     ramLockEnabled: false,
     ramLockMb: 200,
+    tileMonitor: -1,
+    bgCpuCapPercent: 15,
+    preferECoresBg: true,
+    autoMinimizeBgSec: 0,
   },
   accounts: [
     {
@@ -615,8 +619,46 @@ async function mockInvoke(cmd, args = {}) {
       pushMockLog('NATIVE', 'info', `Window action "${act}" -> pid=${inst.pid}`);
       return true;
     }
+    case 'roblox_list_monitors':
+      return [
+        {
+          index: 0,
+          name: 'DISPLAY1',
+          primary: true,
+          workX: 0,
+          workY: 0,
+          workW: 1920,
+          workH: 1040,
+          dpiScale: 1.0,
+          aspectClass: 'standard',
+        },
+        {
+          index: 1,
+          name: 'DISPLAY2',
+          primary: false,
+          workX: 1920,
+          workY: 0,
+          workW: 2560,
+          workH: 1040,
+          dpiScale: 1.25,
+          aspectClass: 'ultrawide',
+        },
+      ];
+    case 'roblox_minimize_inactive': {
+      let minimized = 0;
+      mockDB.instances.forEach((i) => {
+        if (!i.isForeground && !i.hidden && !i.minimized) {
+          i.minimized = true;
+          minimized += 1;
+        }
+      });
+      if (minimized > 0) emitMock('instances-updated', [...mockDB.instances]);
+      pushMockLog('NATIVE', 'info', `Minimized ${minimized} inactive Roblox instance(s)`);
+      return { minimized };
+    }
     case 'roblox_tile': {
       const mode = args.mode || mockDB.settings.tileMode || 'auto';
+      const monitor = args.monitor ?? mockDB.settings.tileMonitor ?? -1;
       const ids = args.accountIds?.length ? new Set(args.accountIds) : null;
       let placed = 0;
       mockDB.instances.forEach((i) => {
@@ -627,7 +669,7 @@ async function mockInvoke(cmd, args = {}) {
         }
       });
       if (placed > 0) emitMock('instances-updated', [...mockDB.instances]);
-      pushMockLog('NATIVE', 'info', `Tiled ${placed} windows (mode=${mode}, ${args.width}x${args.height}, gap=${args.gap})`);
+      pushMockLog('NATIVE', 'info', `Tiled ${placed} windows (mode=${mode}, monitor=${monitor}, ${args.width}x${args.height}, gap=${args.gap})`);
       return { placed };
     }
     case 'roblox_untile':

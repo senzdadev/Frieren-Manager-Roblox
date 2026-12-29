@@ -8,6 +8,7 @@ export const BLOX_FRUITS_SEAS = [
   { id: '4442272183', label: 'Sea 2' },
   { id: '7449423635', label: 'Sea 3' },
 ];
+export const BLOX_FRUITS_ROOT_PLACE_ID = '2753915549';
 export const SEA3_PLACE_ID = '7449423635';
 export const RACES = [
   { id: 'human', label: 'Human' },
@@ -171,6 +172,8 @@ function loadHuntStore() {
     leviSquadIds: [],
     spyBribes: 0,
     heartTarget: 'tiki',
+    leaderAccountId: '',
+    vipServerLink: '',
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

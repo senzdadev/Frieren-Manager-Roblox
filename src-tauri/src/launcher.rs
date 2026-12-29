@@ -168,6 +168,28 @@ pub fn find_active_roblox_dir(custom_install_path: &str) -> Option<PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
+// Blox Fruits Sea 2 & Sea 3 disable Roblox Direct Join on PlaceLauncher (Error Code 524).
+const BLOX_FRUITS_RESTRICTED_SUBPLACES: &[&str] = &["4442272183", "7449423635"];
+
+pub fn is_restricted_subplace(place_id: &str) -> bool {
+    BLOX_FRUITS_RESTRICTED_SUBPLACES.contains(&place_id.trim())
+}
+
+pub fn build_follow_launch_uri(
+    ticket: &str,
+    target_user_id: u64,
+    launch_time_ms: i64,
+    browser_tracker_id: u64,
+) -> String {
+    let place_launcher_url = format!(
+        "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestFollowUser&browserTrackerId={browser_tracker_id}&userId={target_user_id}&isPlayTogetherGame=false"
+    );
+    format!(
+        "roblox-player:1+launchmode:play+gameinfo:{ticket}+launchtime:{launch_time_ms}+placelauncherurl:{}+browsertrackerid:{browser_tracker_id}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp",
+        urlencoding_simple(&place_launcher_url)
+    )
+}
+
 pub fn build_launch_uri(
     ticket: &str,
     place_id: &str,
@@ -223,6 +245,25 @@ pub async fn launch_account(
     server_link_override: Option<String>,
     job_id_override: Option<String>,
 ) -> Result<RunningInstance, String> {
+    launch_account_inner(
+        state,
+        account_id,
+        place_id_override,
+        server_link_override,
+        job_id_override,
+        None,
+    )
+    .await
+}
+
+async fn launch_account_inner(
+    state: &Arc<AppState>,
+    account_id: &str,
+    place_id_override: Option<String>,
+    server_link_override: Option<String>,
+    job_id_override: Option<String>,
+    follow_user_id: Option<u64>,
+) -> Result<RunningInstance, String> {
     if state.vault.read().locked {
         return Err("Vault is locked — unlock Frieren Manager first".to_string());
     }
@@ -245,67 +286,94 @@ pub async fn launch_account(
         "RobloxPlayerBeta.exe not found. Please install Roblox or set Custom Install Path in Settings.".to_string()
     })?;
 
-    let has_explicit_job = job_id_override
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    // Explicit public JobId jump bypasses saved VIP server_link so we never waste a share-link lookup
-    let mut server_link = if has_explicit_job {
-        String::new()
-    } else {
-        server_link_override
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| account.server_link.clone())
-    };
-    let mut place_id = place_id_override
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| account.place_id.clone());
-    let mut job_id = job_id_override
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| account.job_id.clone());
-
-    if !server_link.is_empty() {
-        let parsed = roblox_api::parse_target_input(&server_link);
-        if place_id.is_empty() {
-            place_id = parsed.place_id.clone();
+    let (uri, log_meta) = if let Some(target_uid) = follow_user_id {
+        if target_uid == 0 {
+            return Err("Target UserId không hợp lệ".to_string());
         }
-        // Resolve Roblox /share?code=... invite links using authenticated account cookie
-        if let Some(ref share_code) = parsed.share_code {
-            if let Some(resolved) =
-                roblox_api::resolve_share_link(&state.http, &account.cookie, share_code).await
-            {
-                if place_id.is_empty() && !resolved.place_id.is_empty() {
-                    place_id = resolved.place_id;
-                }
-                if let Some(vip_code) = resolved.private_server_code {
-                    if !place_id.is_empty() {
-                        server_link = format!(
-                            "https://www.roblox.com/games/{place_id}?privateServerLinkCode={vip_code}"
-                        );
+        state.push_log(
+            "LAUNCH",
+            "info",
+            format!("Requesting auth ticket for {} (Follow User #{target_uid})", account.username),
+            format!("followUserId={target_uid}"),
+        );
+        let ticket = roblox_api::get_auth_ticket(&state.http, &account.cookie).await?;
+        let now_ms = Utc::now().timestamp_millis();
+        let tracker_id: u64 = rand::thread_rng().gen_range(100_000_000_000..999_999_999_999);
+        (
+            build_follow_launch_uri(&ticket, target_uid, now_ms, tracker_id),
+            format!("followUserId={target_uid}"),
+        )
+    } else {
+        let has_explicit_job = job_id_override
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        // Explicit public JobId jump bypasses saved VIP server_link so we never waste a share-link lookup
+        let mut server_link = if has_explicit_job {
+            String::new()
+        } else {
+            server_link_override
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| account.server_link.clone())
+        };
+        let mut place_id = place_id_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| account.place_id.clone());
+        let mut job_id = job_id_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| account.job_id.clone());
+
+        if !server_link.is_empty() {
+            let parsed = roblox_api::parse_target_input(&server_link);
+            if place_id.is_empty() {
+                place_id = parsed.place_id.clone();
+            }
+            // Resolve Roblox /share?code=... invite links using authenticated account cookie
+            if let Some(ref share_code) = parsed.share_code {
+                if let Some(resolved) =
+                    roblox_api::resolve_share_link(&state.http, &account.cookie, share_code).await
+                {
+                    if place_id.is_empty() && !resolved.place_id.is_empty() {
+                        place_id = resolved.place_id;
                     }
-                } else if let Some(inst_id) = resolved.job_id {
-                    if job_id.is_empty() {
-                        job_id = inst_id;
+                    if let Some(vip_code) = resolved.private_server_code {
+                        if !place_id.is_empty() {
+                            server_link = format!(
+                                "https://www.roblox.com/games/{place_id}?privateServerLinkCode={vip_code}"
+                            );
+                        }
+                    } else if let Some(inst_id) = resolved.job_id {
+                        if job_id.is_empty() {
+                            job_id = inst_id;
+                        }
                     }
                 }
             }
         }
-    }
-    if place_id.is_empty() && server_link.is_empty() {
-        return Err("No Place ID or Server Link configured for this account".to_string());
-    }
+        if place_id.is_empty() && server_link.is_empty() {
+            return Err("No Place ID or Server Link configured for this account".to_string());
+        }
+        if is_restricted_subplace(&place_id) {
+            return Err(
+                "Roblox chặn vào trực tiếp subplace Sea 2/Sea 3 (Error Code 524). Hãy dùng nút 'Mở Acc chính (2753915549)' rồi 'Follow Acc chính' hoặc Link VIP Blox Fruits.".to_string(),
+            );
+        }
 
-    state.push_log(
-        "LAUNCH",
-        "info",
-        format!("Requesting auth ticket for {}", account.username),
-        format!("placeId={place_id}"),
-    );
+        state.push_log(
+            "LAUNCH",
+            "info",
+            format!("Requesting auth ticket for {}", account.username),
+            format!("placeId={place_id}"),
+        );
 
-    let ticket = roblox_api::get_auth_ticket(&state.http, &account.cookie).await?;
-    let now_ms = Utc::now().timestamp_millis();
-    let tracker_id: u64 = rand::thread_rng().gen_range(100_000_000_000..999_999_999_999);
-    let uri = build_launch_uri(&ticket, &place_id, &server_link, &job_id, now_ms, tracker_id);
+        let ticket = roblox_api::get_auth_ticket(&state.http, &account.cookie).await?;
+        let now_ms = Utc::now().timestamp_millis();
+        let tracker_id: u64 = rand::thread_rng().gen_range(100_000_000_000..999_999_999_999);
+        (
+            build_launch_uri(&ticket, &place_id, &server_link, &job_id, now_ms, tracker_id),
+            format!("placeId={place_id}"),
+        )
+    };
 
     // Serialize global Roblox config writes + spawn + PID discovery to prevent batch race conditions
     let pid = {
@@ -442,7 +510,7 @@ pub async fn launch_account(
         "LAUNCH",
         "info",
         format!("Launched {} (PID {pid})", account.username),
-        format!("placeId={place_id}"),
+        log_meta,
     );
 
     // Post-launch task: apply CPU priority, master volume, window mode, and auto-tile
@@ -579,6 +647,11 @@ pub fn validate_hop_target(place_id: &str, job_id: &str) -> Result<(String, Stri
     if clean_place.is_empty() || !clean_place.chars().all(|c| c.is_ascii_digit()) {
         return Err("Place ID must be numeric".to_string());
     }
+    if is_restricted_subplace(&clean_place) {
+        return Err(
+            "Roblox chặn vào trực tiếp JobId của subplace Sea 2/Sea 3 (Error Code 524). Hãy dùng Follow Acc chính hoặc Link VIP trên Root Place 2753915549.".to_string(),
+        );
+    }
     let clean_job = roblox_api::extract_job_id_from_text(job_id)
         .unwrap_or_else(|| job_id.trim().to_string());
     if clean_job.is_empty() || clean_job.chars().any(|c| c.is_whitespace()) {
@@ -600,6 +673,39 @@ pub async fn hop_account(
     }
 
     launch_account(state, account_id, Some(clean_place), None, Some(clean_job)).await
+}
+
+pub async fn follow_user_account(
+    state: &Arc<AppState>,
+    account_id: &str,
+    target_user_id: u64,
+) -> Result<RunningInstance, String> {
+    if target_user_id == 0 {
+        return Err("Target UserId không hợp lệ".to_string());
+    }
+    if crate::commands::stop_one_instance(state, account_id).is_some() {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    launch_account_inner(state, account_id, None, None, None, Some(target_user_id)).await
+}
+
+pub async fn hop_account_target(
+    state: &Arc<AppState>,
+    account_id: &str,
+    place_id: Option<String>,
+    server_link: Option<String>,
+) -> Result<RunningInstance, String> {
+    if let Some(ref p) = place_id {
+        if is_restricted_subplace(p) {
+            return Err(
+                "Roblox chặn vào trực tiếp subplace Sea 2/Sea 3 (Error Code 524). Hãy vào qua Root Place 2753915549 hoặc Follow Acc chính.".to_string(),
+            );
+        }
+    }
+    if crate::commands::stop_one_instance(state, account_id).is_some() {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    launch_account(state, account_id, place_id, server_link, None).await
 }
 
 pub fn clear_roblox_cache() -> Result<f64, String> {
@@ -716,13 +822,30 @@ mod tests {
     #[test]
     fn validates_and_extracts_hop_target_cleanly() {
         let (p, j) = validate_hop_target(
-            " 7449423635 ",
-            "Full Moon Sea 3! JobId: `12F29DE5-8736-4214-91EF-37BBA337D978`",
+            " 2753915549 ",
+            "Blox Fruits! JobId: `12F29DE5-8736-4214-91EF-37BBA337D978`",
         )
         .unwrap();
-        assert_eq!(p, "7449423635");
+        assert_eq!(p, "2753915549");
         assert_eq!(j, "12f29de5-8736-4214-91ef-37bba337d978");
         assert!(validate_hop_target("abc", "12f29de5-8736-4214-91ef-37bba337d978").is_err());
-        assert!(validate_hop_target("7449423635", "invalid job id with spaces").is_err());
+        assert!(validate_hop_target("2753915549", "invalid job id with spaces").is_err());
+    }
+
+    #[test]
+    fn rejects_direct_job_hop_on_restricted_blox_fruits_subplaces() {
+        let err_sea3 = validate_hop_target("7449423635", "12f29de5-8736-4214-91ef-37bba337d978").unwrap_err();
+        assert!(err_sea3.contains("524"));
+        let err_sea2 = validate_hop_target("4442272183", "12f29de5-8736-4214-91ef-37bba337d978").unwrap_err();
+        assert!(err_sea2.contains("524"));
+    }
+
+    #[test]
+    fn builds_follow_user_launch_uri() {
+        let uri = build_follow_launch_uri("TICKET_F", 8499388634, 1735100000000, 987654);
+        assert!(uri.starts_with("roblox-player:1+launchmode:play+gameinfo:TICKET_F+"));
+        assert!(uri.contains("RequestFollowUser"));
+        assert!(uri.contains("userId%3D8499388634"));
+        assert!(uri.contains("isPlayTogetherGame%3Dfalse"));
     }
 }

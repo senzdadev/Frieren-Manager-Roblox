@@ -7,7 +7,7 @@ import { state, notify, escapeHtml } from '../state.js';
 import { showToast, moveSubtabPill } from '../motion.js';
 import { closeDrawer } from './modals.js';
 import {
-  BLOX_FRUITS_SEAS,
+  BLOX_FRUITS_ROOT_PLACE_ID,
   isBloxFruitsPlace,
   extractJobId,
   visitedJobs,
@@ -303,8 +303,9 @@ async function openGameDrawer(game, opts = {}) {
   const host = document.getElementById('drawer-host');
   if (!host) return;
 
-  let activePlaceId = String(opts.initialPlaceId || game.placeId);
-  const isBF = isBloxFruitsPlace(activePlaceId) || isBloxFruitsPlace(game.placeId);
+  const isBF = isBloxFruitsPlace(opts.initialPlaceId || game.placeId) || isBloxFruitsPlace(game.placeId);
+  // Always use Root Place 2753915549 for Blox Fruits direct server browser to prevent Roblox Error Code 524
+  let activePlaceId = isBF ? BLOX_FRUITS_ROOT_PLACE_ID : String(opts.initialPlaceId || game.placeId);
   let sortOrder = opts.fullMoonMode ? 'Desc' : 'Asc';
   let excludeFull = true;
   let maxPing = 0;
@@ -346,57 +347,20 @@ async function openGameDrawer(game, opts = {}) {
           ${
             isBF
               ? `
-            <div class="sea-pills" id="drawer-sea-pills">
-              ${BLOX_FRUITS_SEAS.map(
-                (sea) => `
-                <button type="button" class="sea-pill ${sea.id === activePlaceId ? 'active' : ''}" data-sea-place="${sea.id}">
-                  <span>${sea.label}</span>
-                  <span class="mono" style="opacity:0.7;font-size:10.5px;">${sea.id}</span>
-                </button>`
-              ).join('')}
-            </div>
-
             <div class="fm-panel">
               <div class="fm-note">
                 ${icon('info', 14)}
-                <span>${escapeHtml(t('charts.fmDisclaimer'))}</span>
+                <span>${escapeHtml(t('hunt.openHuntTabHint'))}</span>
               </div>
-
               <div class="fm-hop-row">
-                <button type="button" class="btn btn-sm fm-cta-btn" id="drawer-hop-next">
-                  ${icon('zap', 14)} <span id="drawer-hop-label">${escapeHtml(t('charts.fmHopNext'))}</span>
+                <button type="button" class="btn btn-sm fm-cta-btn" id="drawer-open-hunt-tab">
+                  ${icon('moon', 14)} <span>${escapeHtml(t('tabs.hunt'))}</span>
+                </button>
+                <button type="button" class="btn btn-sm btn-soft" id="drawer-hop-next">
+                  ${icon('zap', 14)} <span id="drawer-hop-label">${escapeHtml(t('charts.fmHopBtn'))} (2753915549)</span>
                 </button>
                 <span class="badge mono" id="drawer-visited-count">${escapeHtml(t('charts.fmVisitedCount', { count: visitedJobs.size }))}</span>
                 <button type="button" class="btn btn-xs btn-ghost" id="drawer-reset-visited">${escapeHtml(t('charts.fmResetVisited'))}</button>
-              </div>
-
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" for="drawer-paste-job">${escapeHtml(t('charts.fmPasteLabel'))}</label>
-                <div style="display:flex;gap:7px;">
-                  <input id="drawer-paste-job" class="input mono" style="font-size:12px;" placeholder="${escapeHtml(t('charts.fmPastePlaceholder'))}" />
-                  <button type="button" class="btn btn-sm btn-primary" id="drawer-join-pasted" style="flex-shrink:0;">
-                    ${icon('play', 13)} <span>${escapeHtml(t('charts.fmJoinJobBtn'))}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="fm-timer-section">
-                <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);display:flex;align-items:center;gap:6px;">
-                  ${icon('clock', 13)} <span>${escapeHtml(t('charts.fmTimerTitle'))}</span>
-                </div>
-                <div class="fm-phase-row">
-                  <button type="button" class="btn btn-xs" data-fm-mins="30" data-fm-mode="until_fm">${escapeHtml(t('charts.fmPhase1'))}</button>
-                  <button type="button" class="btn btn-xs" data-fm-mins="20" data-fm-mode="until_fm">${escapeHtml(t('charts.fmPhase2'))}</button>
-                  <button type="button" class="btn btn-xs btn-soft" data-fm-mins="10" data-fm-mode="until_fm">${escapeHtml(t('charts.fmPhase3'))}</button>
-                  <button type="button" class="btn btn-xs fm-cta-btn" data-fm-mins="5" data-fm-mode="in_fm">${escapeHtml(t('charts.fmPhaseFull'))}</button>
-                </div>
-                <div class="fm-timer-bar hidden" id="fm-timer-bar">
-                  <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                    ${icon('moon', 14)}
-                    <span class="mono" id="fm-countdown-readout" style="font-weight:700;font-size:12.5px;"></span>
-                  </div>
-                  <button type="button" class="btn btn-xs btn-ghost" id="fm-timer-stop">${escapeHtml(t('charts.fmTimerStop'))}</button>
-                </div>
               </div>
             </div>
           `
@@ -616,27 +580,10 @@ async function openGameDrawer(game, opts = {}) {
     invoke('open_external', { url: `https://www.roblox.com/games/${activePlaceId}` });
   });
 
-  // Sea 1 / Sea 2 / Sea 3 switching
-  const syncSeaHopLabel = () => {
-    const sea = BLOX_FRUITS_SEAS.find((s) => s.id === activePlaceId);
-    const lbl = host.querySelector('#drawer-hop-label');
-    if (lbl && sea) {
-      lbl.textContent = t('charts.fmHopNext').replace(/Sea\s*3/i, sea.label);
-    }
-  };
-  syncSeaHopLabel();
-
-  host.querySelectorAll('[data-sea-place]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nextPlace = btn.dataset.seaPlace;
-      if (nextPlace === activePlaceId) return;
-      activePlaceId = nextPlace;
-      host.querySelectorAll('[data-sea-place]').forEach((b) => b.classList.toggle('active', b === btn));
-      const badge = host.querySelector('#drawer-place-badge');
-      if (badge) badge.textContent = `Place ${activePlaceId}`;
-      syncSeaHopLabel();
-      fetchServers(false);
-    });
+  // Jump to dedicated Sea 3 Hunt tab (Follow Leader / VIP · Zero 524)
+  host.querySelector('#drawer-open-hunt-tab')?.addEventListener('click', () => {
+    closeDrawer();
+    document.querySelector('#nav-pill-bar [data-tab="hunt"]')?.click();
   });
 
   // 1-Click Hop Next Unvisited Server

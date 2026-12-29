@@ -47,6 +47,14 @@ pub struct ServerListResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ResolvedUser {
+    pub user_id: u64,
+    pub username: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedTarget {
     pub place_id: String,
     pub server_link: String,
@@ -506,6 +514,96 @@ pub fn extract_job_id_from_text(input: &str) -> Option<String> {
     re.captures(input)
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().to_ascii_lowercase())
+}
+
+pub async fn resolve_user_identifier(http: &Client, input: &str) -> Result<ResolvedUser, String> {
+    let trimmed = input.trim().trim_start_matches('@');
+    if trimmed.is_empty() {
+        return Err("Hãy nhập Username hoặc UserId Roblox cần Follow.".to_string());
+    }
+
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        let uid: u64 = trimmed
+            .parse()
+            .map_err(|_| "UserId không hợp lệ.".to_string())?;
+        let url = format!("https://users.roblox.com/v1/users/{uid}");
+        if let Ok(resp) = http.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    let username = body
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(trimmed)
+                        .to_string();
+                    let display_name = body
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&username)
+                        .to_string();
+                    return Ok(ResolvedUser {
+                        user_id: uid,
+                        username,
+                        display_name,
+                    });
+                }
+            }
+        }
+        return Ok(ResolvedUser {
+            user_id: uid,
+            username: format!("User #{uid}"),
+            display_name: format!("User #{uid}"),
+        });
+    }
+
+    let payload = serde_json::json!({
+        "usernames": [trimmed],
+        "excludeBannedUsers": false
+    });
+    let resp = http
+        .post("https://users.roblox.com/v1/usernames/users")
+        .header("Content-Type", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Không thể tra cứu username Roblox: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Roblox Users API trả lỗi HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Phản hồi Users API không hợp lệ: {e}"))?;
+    let first = body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| format!("Không tìm thấy tài khoản Roblox '{trimmed}'."))?;
+
+    let user_id = first
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| format!("Không đọc được UserId cho '{trimmed}'."))?;
+    let username = first
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(trimmed)
+        .to_string();
+    let display_name = first
+        .get("displayName")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&username)
+        .to_string();
+
+    Ok(ResolvedUser {
+        user_id,
+        username,
+        display_name,
+    })
 }
 
 pub async fn fetch_public_servers(

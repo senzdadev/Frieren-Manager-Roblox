@@ -1,4 +1,4 @@
-// Tab 4: Blox Fruits Sea 3 Hunt (Full Moon Cycle, Race V4 Squad & Leviathan Expedition)
+// Tab 4: Blox Fruits Sea 3 Hunt (Zero-524 Follow/VIP Squad Join, Full Moon, Race V4 & Leviathan)
 
 import { invoke } from '../api.js';
 import { icon } from '../icons.js';
@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 import { state, escapeHtml } from '../state.js';
 import { showToast, moveSubtabPill } from '../motion.js';
 import {
-  SEA3_PLACE_ID,
+  BLOX_FRUITS_ROOT_PLACE_ID,
   RACES,
   extractJobId,
   visitedJobs,
@@ -24,7 +24,7 @@ import {
   evaluateLeviathanSquad,
 } from '../sea3-state.js';
 
-// Session-scoped server list state for Sea 3 Hunt tab
+// Session-scoped server list state (always queries Root Place 2753915549 to avoid Roblox Error 524)
 const serverUi = {
   servers: [],
   nextCursor: null,
@@ -72,12 +72,23 @@ if (!moonUnsub) {
   moonUnsub = onMoonTick(syncMoonDisplays);
 }
 
-function defaultSingleAccountId() {
-  if (serverUi.singleAccountId && state.accounts.some((a) => a.id === serverUi.singleAccountId)) {
-    return serverUi.singleAccountId;
-  }
+function defaultAccountId(preferred = '') {
+  if (preferred && state.accounts.some((a) => a.id === preferred)) return preferred;
   const runningIds = new Set((state.instances || []).map((i) => i.accountId));
   return state.accounts.find((a) => runningIds.has(a.id))?.id || state.accounts[0]?.id || '';
+}
+
+function resolveLeaderAccount(squadIds = null) {
+  const validPool = squadIds && squadIds.length
+    ? state.accounts.filter((a) => squadIds.includes(a.id))
+    : state.accounts;
+  if (!validPool.length) return null;
+  if (huntStore.leaderAccountId) {
+    const saved = validPool.find((a) => a.id === huntStore.leaderAccountId);
+    if (saved) return saved;
+  }
+  const runningIds = new Set((state.instances || []).map((i) => i.accountId));
+  return validPool.find((a) => runningIds.has(a.id)) || validPool[0];
 }
 
 function getFilteredServers() {
@@ -98,11 +109,11 @@ function activeJoinAccountIds() {
   if (serverUi.joinMode === 'levi') {
     return huntStore.leviSquadIds.filter((id) => validIds.has(id));
   }
-  const id = defaultSingleAccountId();
+  const id = defaultAccountId(serverUi.singleAccountId);
   return id ? [id] : [];
 }
 
-async function fetchSea3Servers(append = false, container = null) {
+async function fetchRootServers(append = false, container = null) {
   const seq = ++serverUi.reqSeq;
   serverUi.loading = true;
   serverUi.error = '';
@@ -114,7 +125,7 @@ async function fetchSea3Servers(append = false, container = null) {
 
   try {
     const res = await invoke('games_servers', {
-      placeId: SEA3_PLACE_ID,
+      placeId: BLOX_FRUITS_ROOT_PLACE_ID,
       cursor: append ? serverUi.nextCursor : null,
       sortOrder: serverUi.sortOrder,
       excludeFull: serverUi.excludeFull,
@@ -143,7 +154,7 @@ async function fetchSea3Servers(append = false, container = null) {
   }
 }
 
-async function hopTargetAccounts(accountIds, jobId, label, container) {
+async function hopTargetAccountsRootJob(accountIds, jobId, label, container) {
   if (!accountIds.length) {
     showToast({ kind: 'warning', title: label || t('hunt.title'), message: t('groups.noAccountsToAdd') });
     return false;
@@ -156,16 +167,20 @@ async function hopTargetAccounts(accountIds, jobId, label, container) {
   try {
     markJobVisited(cleanJob);
     if (accountIds.length === 1) {
-      await invoke('roblox_hop_server', { accountId: accountIds[0], placeId: SEA3_PLACE_ID, jobId: cleanJob });
+      await invoke('roblox_hop_server', {
+        accountId: accountIds[0],
+        placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+        jobId: cleanJob,
+      });
       showToast({
         kind: 'success',
         title: label || t('charts.fmHopBtn'),
-        message: `Sea 3 • ${cleanJob.slice(0, 8)}…`,
+        message: `Place ${BLOX_FRUITS_ROOT_PLACE_ID} • ${cleanJob.slice(0, 8)}…`,
       });
     } else {
       const res = await invoke('roblox_hop_squad', {
         accountIds,
-        placeId: SEA3_PLACE_ID,
+        placeId: BLOX_FRUITS_ROOT_PLACE_ID,
         jobId: cleanJob,
       });
       showToast({
@@ -182,14 +197,62 @@ async function hopTargetAccounts(accountIds, jobId, label, container) {
   }
 }
 
-async function hopBestSea3Server({ accountIds, minSlots, preferredSort, label, container }) {
+async function followSquadToLeader(accountIds, leaderAcc, label) {
+  if (!leaderAcc) {
+    showToast({ kind: 'warning', title: label, message: t('groups.noAccountsToAdd') });
+    return;
+  }
+  const pool = accountIds.length ? accountIds : state.accounts.map((a) => a.id);
+  try {
+    const res = await invoke('roblox_follow_user', {
+      accountIds: pool,
+      targetUserId: Number(leaderAcc.userId),
+    });
+    showToast({
+      kind: 'success',
+      title: label,
+      message: t('hunt.followLeaderSuccess', { count: res?.queued || 1, name: leaderAcc.username }),
+    });
+  } catch (err) {
+    showToast({ kind: 'error', title: label, message: String(err?.message || err) });
+  }
+}
+
+async function launchSquadVip(accountIds, label) {
+  const link = String(huntStore.vipServerLink || '').trim();
+  if (!link) {
+    showToast({ kind: 'warning', title: label, message: t('hunt.vipMissing') });
+    return;
+  }
+  const pool = accountIds.length ? accountIds : state.accounts.map((a) => a.id);
+  if (!pool.length) {
+    showToast({ kind: 'warning', title: label, message: t('groups.noAccountsToAdd') });
+    return;
+  }
+  try {
+    const res = await invoke('roblox_hop_target', {
+      accountIds: pool,
+      placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+      serverLink: link,
+    });
+    showToast({
+      kind: 'success',
+      title: label,
+      message: t('hunt.vipSuccess', { count: res?.queued || pool.length }),
+    });
+  } catch (err) {
+    showToast({ kind: 'error', title: label, message: String(err?.message || err) });
+  }
+}
+
+async function hopBestRootServer({ accountIds, minSlots, preferredSort, label, container }) {
   if (!accountIds.length) {
     showToast({ kind: 'warning', title: label, message: t('groups.noAccountsToAdd') });
     return;
   }
   if (!serverUi.loadedOnce || (preferredSort && serverUi.sortOrder !== preferredSort)) {
     if (preferredSort) serverUi.sortOrder = preferredSort;
-    await fetchSea3Servers(false, container);
+    await fetchRootServers(false, container);
   }
   const pickCandidate = () => {
     const cands = serverUi.servers.filter((sv) => {
@@ -200,7 +263,6 @@ async function hopBestSea3Server({ accountIds, minSlots, preferredSort, label, c
     });
     if (!cands.length) return null;
     if (preferredSort === 'Asc') {
-      // Quiet hunt (Leviathan): prefer fewest players first, then lowest ping
       return [...cands].sort((a, b) => a.playing - b.playing || (a.ping || 999) - (b.ping || 999))[0];
     }
     return [...cands].sort((a, b) => (a.ping || 999) - (b.ping || 999))[0];
@@ -208,14 +270,14 @@ async function hopBestSea3Server({ accountIds, minSlots, preferredSort, label, c
 
   let pick = pickCandidate();
   if (!pick && serverUi.nextCursor) {
-    await fetchSea3Servers(true, container);
+    await fetchRootServers(true, container);
     pick = pickCandidate();
   }
   if (!pick) {
     showToast({ kind: 'warning', title: label, message: t('charts.fmNoUnvisited') });
     return;
   }
-  await hopTargetAccounts(accountIds, pick.id, label, container);
+  await hopTargetAccountsRootJob(accountIds, pick.id, label, container);
 }
 
 function renderServerListSection(container) {
@@ -293,19 +355,31 @@ function renderServerListSection(container) {
 
   listEl.querySelectorAll('[data-hunt-join]').forEach((btn) => {
     btn.addEventListener('click', () =>
-      hopTargetAccounts(activeJoinAccountIds(), btn.dataset.huntJoin, t('hunt.title'), container)
+      hopTargetAccountsRootJob(activeJoinAccountIds(), btn.dataset.huntJoin, t('hunt.title'), container)
     );
   });
 }
 
 function renderFullMoonSubtab() {
   const runningIds = new Set((state.instances || []).map((i) => i.accountId));
-  const defAcc = defaultSingleAccountId();
+  const defAcc = defaultAccountId(serverUi.singleAccountId);
   serverUi.singleAccountId = defAcc;
+  const leaderAcc = resolveLeaderAccount();
+  if (leaderAcc && !huntStore.leaderAccountId) {
+    huntStore.leaderAccountId = leaderAcc.id;
+  }
+
   const v4Count = huntStore.v4SquadIds.filter((id) => state.accounts.some((a) => a.id === id)).length;
   const leviCount = huntStore.leviSquadIds.filter((id) => state.accounts.some((a) => a.id === id)).length;
 
-  const accountOptions = state.accounts
+  const leaderOptions = state.accounts
+    .map((a) => {
+      const tag = runningIds.has(a.id) ? ' • Running' : '';
+      return `<option value="${escapeHtml(a.id)}"${a.id === leaderAcc?.id ? ' selected' : ''}>${escapeHtml(a.username)} (#${a.userId})${tag}</option>`;
+    })
+    .join('');
+
+  const singleOptions = state.accounts
     .map((a) => {
       const tag = runningIds.has(a.id) ? ' • Running' : '';
       return `<option value="${escapeHtml(a.id)}"${a.id === defAcc ? ' selected' : ''}>${escapeHtml(a.username)} (#${a.userId})${tag}</option>`;
@@ -314,12 +388,63 @@ function renderFullMoonSubtab() {
 
   return `
     <div class="hunt-bento">
-      <!-- Left Column: Moon Cycle Timer + Community JobId + Mirage Guide -->
+      <!-- Left Column: Zero-524 Follow Leader + VIP Squad + Full Moon Timer + Mirage Guide -->
       <div class="hunt-col">
+        <!-- Card 1: Follow Leader / Host into Sea 3 (0 Error 524) -->
+        <section class="glass-card hunt-card" style="border-color:var(--gold-border);">
+          <div class="hunt-card-head">
+            <span class="hunt-card-title">${icon('users', 16)} <span>${escapeHtml(t('hunt.followCardTitle'))}</span></span>
+            <span class="badge mono" style="color:var(--success);border-color:var(--success-border);background:var(--success-soft);">RequestFollowUser</span>
+          </div>
+
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="hunt-leader-select">${escapeHtml(t('hunt.leaderLabel'))}</label>
+            <select id="hunt-leader-select" class="select select-sm">
+              ${leaderOptions || `<option value="">${escapeHtml(t('groups.noAccountsToAdd'))}</option>`}
+            </select>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button type="button" class="btn btn-sm btn-soft" id="hunt-launch-leader">
+              ${icon('play', 13)} <span>${escapeHtml(t('hunt.launchLeaderBtn'))}</span>
+            </button>
+            <button type="button" class="btn btn-sm fm-cta-btn" id="hunt-follow-leader">
+              ${icon('zap', 13)} <span>${escapeHtml(t('hunt.followLeaderBtn'))}</span>
+            </button>
+          </div>
+
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="hunt-follow-host">${escapeHtml(t('hunt.followHostLabel'))}</label>
+            <div style="display:flex;gap:7px;">
+              <input id="hunt-follow-host" class="input" style="font-size:12px;" placeholder="${escapeHtml(t('hunt.followHostPlaceholder'))}" />
+              <button type="button" class="btn btn-sm btn-primary" id="hunt-follow-host-btn" style="flex-shrink:0;">
+                ${icon('play', 13)} <span>${escapeHtml(t('hunt.followHostBtn'))}</span>
+              </button>
+            </div>
+          </div>
+
+          <p style="margin:0;font-size:11.5px;color:var(--text-muted);line-height:1.45;">
+            ${escapeHtml(t('hunt.followPrivacyHint'))}
+          </p>
+        </section>
+
+        <!-- Card 2: VIP Server Blox Fruits (Auto Sea 3, Zero Trolls, Zero 524) -->
+        <section class="glass-card hunt-card">
+          <div class="hunt-card-head">
+            <span class="hunt-card-title">${icon('lock', 15)} <span>${escapeHtml(t('hunt.vipCardTitle'))}</span></span>
+          </div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <input id="hunt-vip-link" class="input mono" style="font-size:11.5px;flex:1;min-width:200px;" value="${escapeHtml(huntStore.vipServerLink || '')}" placeholder="${escapeHtml(t('hunt.vipPlaceholder'))}" />
+            <button type="button" class="btn btn-sm btn-primary" id="hunt-vip-launch" style="flex-shrink:0;">
+              ${icon('play', 13)} <span>${escapeHtml(t('hunt.vipLaunchBtn'))}</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Card 3: Full Moon Cycle Timer -->
         <section class="glass-card hunt-card">
           <div class="hunt-card-head">
             <span class="hunt-card-title">${icon('moon', 16)} <span>${escapeHtml(t('charts.fmTimerTitle'))}</span></span>
-            <span class="badge mono">Place ${SEA3_PLACE_ID}</span>
           </div>
 
           <div class="fm-phase-row">
@@ -338,39 +463,7 @@ function renderFullMoonSubtab() {
           </div>
         </section>
 
-        <section class="glass-card hunt-card">
-          <div class="hunt-card-head">
-            <span class="hunt-card-title">${icon('zap', 16)} <span>${escapeHtml(t('charts.fmPasteLabel'))}</span></span>
-          </div>
-
-          <div class="form-group" style="margin:0;">
-            <input id="hunt-paste-job" class="input mono" style="font-size:12px;" placeholder="${escapeHtml(t('charts.fmPastePlaceholder'))}" />
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <div class="form-group" style="margin:0;">
-              <label class="form-label" for="hunt-join-mode">${escapeHtml(t('hunt.squadJoinTarget'))}</label>
-              <select id="hunt-join-mode" class="select select-sm">
-                <option value="single"${serverUi.joinMode === 'single' ? ' selected' : ''}>${escapeHtml(t('hunt.targetSingle'))}</option>
-                <option value="v4"${serverUi.joinMode === 'v4' ? ' selected' : ''}>${escapeHtml(t('hunt.targetV4Squad', { count: v4Count }))}</option>
-                <option value="levi"${serverUi.joinMode === 'levi' ? ' selected' : ''}>${escapeHtml(t('hunt.targetLeviSquad', { count: leviCount }))}</option>
-              </select>
-            </div>
-            <div class="form-group" style="margin:0;">
-              <label class="form-label" for="hunt-single-account">${escapeHtml(t('charts.joinAccountSelect'))}</label>
-              <select id="hunt-single-account" class="select select-sm">
-                ${accountOptions || `<option value="">${escapeHtml(t('groups.noAccountsToAdd'))}</option>`}
-              </select>
-            </div>
-          </div>
-
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm btn-primary" id="hunt-join-pasted" style="flex:1;">
-              ${icon('play', 13)} <span>${escapeHtml(serverUi.joinMode === 'single' ? t('charts.fmJoinJobBtn') : t('hunt.joinPastedSquad'))}</span>
-            </button>
-          </div>
-        </section>
-
+        <!-- Card 4: Mirage Island & Blue Gear Checklist -->
         <section class="glass-card hunt-card">
           <div class="hunt-card-head">
             <span class="hunt-card-title">${icon('compass', 16)} <span>${escapeHtml(t('hunt.mirageCardTitle'))}</span></span>
@@ -383,25 +476,41 @@ function renderFullMoonSubtab() {
         </section>
       </div>
 
-      <!-- Right Column: Smart Open-Slot Sea 3 Server Finder -->
+      <!-- Right Column: Public Root Place Servers (2753915549 — Zero Error 524) -->
       <section class="glass-card hunt-card hunt-servers-card">
         <div class="hunt-card-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="hunt-card-title">${icon('server', 16)} <span>${escapeHtml(t('charts.serversTitle'))} (Sea 3)</span></span>
+            <span class="hunt-card-title">${icon('server', 16)} <span>${escapeHtml(t('hunt.rootServersTitle'))}</span></span>
             <span class="badge mono" id="hunt-server-count" style="font-size:10.5px;"></span>
           </div>
           <button type="button" class="btn btn-xs btn-ghost" id="hunt-reload-servers">${icon('refresh', 13)} ${escapeHtml(t('charts.refreshServers'))}</button>
         </div>
 
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="hunt-join-mode">${escapeHtml(t('hunt.squadJoinTarget'))}</label>
+            <select id="hunt-join-mode" class="select select-sm">
+              <option value="single"${serverUi.joinMode === 'single' ? ' selected' : ''}>${escapeHtml(t('hunt.targetSingle'))}</option>
+              <option value="v4"${serverUi.joinMode === 'v4' ? ' selected' : ''}>${escapeHtml(t('hunt.targetV4Squad', { count: v4Count }))}</option>
+              <option value="levi"${serverUi.joinMode === 'levi' ? ' selected' : ''}>${escapeHtml(t('hunt.targetLeviSquad', { count: leviCount }))}</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="hunt-single-account">${escapeHtml(t('charts.joinAccountSelect'))}</label>
+            <select id="hunt-single-account" class="select select-sm">
+              ${singleOptions || `<option value="">${escapeHtml(t('groups.noAccountsToAdd'))}</option>`}
+            </select>
+          </div>
+        </div>
+
         <div class="fm-hop-row">
           <button type="button" class="btn btn-sm fm-cta-btn" id="hunt-hop-next">
-            ${icon('zap', 14)} <span>${escapeHtml(serverUi.joinMode === 'single' ? t('charts.fmHopNext') : t('hunt.hopSquadBtn'))}</span>
+            ${icon('zap', 14)} <span>${escapeHtml(serverUi.joinMode === 'single' ? t('charts.fmHopNext').replace(/Sea\s*3/i, 'Blox Fruits') : t('hunt.hopSquadBtn'))}</span>
           </button>
           <span class="badge mono" id="hunt-visited-count">${escapeHtml(t('charts.fmVisitedCount', { count: visitedJobs.size }))}</span>
           <button type="button" class="btn btn-xs btn-ghost" id="hunt-reset-visited">${escapeHtml(t('charts.fmResetVisited'))}</button>
         </div>
 
-        <!-- Open Slot Presets: Solo / V4 / Leviathan -->
         <div class="segmented" style="align-self:flex-start;">
           <button type="button" class="seg-btn ${serverUi.minSlots === 1 ? 'active' : ''}" data-slot-preset="1">${escapeHtml(t('hunt.slotPresetSolo'))}</button>
           <button type="button" class="seg-btn ${serverUi.minSlots === 3 ? 'active' : ''}" data-slot-preset="3">${escapeHtml(t('hunt.slotPresetV4'))}</button>
@@ -440,6 +549,7 @@ function renderV4Subtab() {
   const runningIds = new Set((state.instances || []).map((i) => i.accountId));
   const squadSet = new Set(huntStore.v4SquadIds);
   const evalRes = evaluateV4Squad(state.accounts, huntStore.v4SquadIds, huntStore.profiles);
+  const hasVip = Boolean(String(huntStore.vipServerLink || '').trim());
 
   let statusKind = 'warn';
   let statusText = t('hunt.v4NeedMore', { count: evalRes.distinctStandardRaces.length });
@@ -464,8 +574,15 @@ function renderV4Subtab() {
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-sm btn-soft" id="v4-pick-3">${icon('users', 14)} <span>${escapeHtml(t('hunt.v4SelectAll3'))}</span></button>
-        <button type="button" class="btn btn-sm fm-cta-btn" id="v4-hop-squad" ${evalRes.selected.length === 0 ? 'disabled' : ''}>
-          ${icon('zap', 14)} <span>${escapeHtml(t('hunt.v4HopBtn', { count: evalRes.selected.length }))}</span>
+        ${
+          hasVip
+            ? `<button type="button" class="btn btn-sm btn-primary" id="v4-join-vip" ${evalRes.selected.length === 0 ? 'disabled' : ''}>
+                 ${icon('lock', 14)} <span>${escapeHtml(t('hunt.v4VipBtn'))}</span>
+               </button>`
+            : ''
+        }
+        <button type="button" class="btn btn-sm fm-cta-btn" id="v4-follow-squad" ${evalRes.selected.length < 2 ? 'disabled' : ''}>
+          ${icon('zap', 14)} <span>${escapeHtml(t('hunt.v4FollowBtn', { count: evalRes.selected.length }))}</span>
         </button>
       </div>
     </section>
@@ -545,6 +662,7 @@ function renderLeviathanSubtab() {
   const evalRes = evaluateLeviathanSquad(state.accounts, huntStore.leviSquadIds, huntStore.profiles, huntStore.spyBribes);
   const bribes = Math.max(0, Math.min(4, Number(huntStore.spyBribes || 0)));
   const spyHint = t(`hunt.leviSpyHint${bribes}`);
+  const hasVip = Boolean(String(huntStore.vipServerLink || '').trim());
 
   return `
     <section class="glass-card hunt-status-banner is-${evalRes.ready ? 'ok' : 'warn'}" role="status" aria-atomic="true">
@@ -559,13 +677,19 @@ function renderLeviathanSubtab() {
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-sm btn-soft" id="levi-pick-5">${icon('users', 14)} <span>${escapeHtml(t('hunt.leviSelectAll5'))}</span></button>
-        <button type="button" class="btn btn-sm fm-cta-btn" id="levi-hop-quiet" ${evalRes.selected.length === 0 ? 'disabled' : ''}>
-          ${icon('anchor', 14)} <span>${escapeHtml(t('hunt.leviHopQuietBtn', { count: evalRes.selected.length }))}</span>
+        ${
+          hasVip
+            ? `<button type="button" class="btn btn-sm btn-primary" id="levi-join-vip" ${evalRes.selected.length === 0 ? 'disabled' : ''}>
+                 ${icon('lock', 14)} <span>${escapeHtml(t('hunt.leviVipBtn'))}</span>
+               </button>`
+            : ''
+        }
+        <button type="button" class="btn btn-sm fm-cta-btn" id="levi-follow-squad" ${evalRes.selected.length < 2 ? 'disabled' : ''}>
+          ${icon('anchor', 14)} <span>${escapeHtml(t('hunt.leviFollowBtn', { count: evalRes.selected.length }))}</span>
         </button>
       </div>
     </section>
 
-    <!-- Spy Bribe + Beast Hunter Boat Row -->
     <div class="hunt-bento" style="margin-bottom:14px;">
       <section class="glass-card hunt-card">
         <div class="hunt-card-head">
@@ -601,7 +725,6 @@ function renderLeviathanSubtab() {
       </section>
     </div>
 
-    <!-- 4-Step Expedition Flow Strip -->
     <div class="levi-flow-strip">
       <div class="levi-flow-step ${evalRes.ready ? 'done' : ''}">${escapeHtml(t('hunt.leviStep1'))}</div>
       <div class="levi-flow-step ${bribes >= 4 ? 'done' : ''}">${escapeHtml(t('hunt.leviStep2'))}</div>
@@ -609,7 +732,6 @@ function renderLeviathanSubtab() {
       <div class="levi-flow-step">${escapeHtml(t('hunt.leviStep4'))}</div>
     </div>
 
-    <!-- Per-Account 20 Sea Events Cooldown Tracker -->
     ${
       state.accounts.length === 0
         ? `<div class="glass-card empty-state"><p>${escapeHtml(t('hunt.leviNoAccounts'))}</p></div>`
@@ -675,7 +797,7 @@ export function renderHuntTab(container) {
       <div class="page-title-wrap">
         <h1 class="page-title">
           <span>${escapeHtml(t('hunt.title'))}</span>
-          <span class="count-pill mono">Place ${SEA3_PLACE_ID}</span>
+          <span class="count-pill mono">Root ${BLOX_FRUITS_ROOT_PLACE_ID}</span>
         </h1>
         <p class="page-subtitle">${escapeHtml(t('hunt.subtitle'))}</p>
       </div>
@@ -724,7 +846,6 @@ export function renderHuntTab(container) {
     prevHuntPillRect = moveSubtabPill(bar, pill, active, prevHuntPillRect);
   });
 
-  // Subtab switcher
   container.querySelectorAll('[data-hunt-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       huntStore.subtab = btn.dataset.huntSubtab;
@@ -733,8 +854,73 @@ export function renderHuntTab(container) {
     });
   });
 
-  // ── Full Moon & Server Finder events ──
+  // ── Full Moon, Follow Leader, VIP & Root Server Finder events ──
   if (activeSub === 'fullmoon') {
+    container.querySelector('#hunt-leader-select')?.addEventListener('change', (e) => {
+      huntStore.leaderAccountId = e.target.value;
+      saveHuntStore();
+    });
+
+    container.querySelector('#hunt-launch-leader')?.addEventListener('click', async () => {
+      const leader = resolveLeaderAccount();
+      if (!leader) return showToast({ kind: 'warning', title: t('hunt.title'), message: t('groups.noAccountsToAdd') });
+      try {
+        await invoke('roblox_hop_target', {
+          accountIds: [leader.id],
+          placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+          serverLink: '',
+        });
+        showToast({
+          kind: 'success',
+          title: t('hunt.launchLeaderBtn'),
+          message: t('hunt.launchLeaderSuccess', { name: leader.username }),
+        });
+      } catch (err) {
+        showToast({ kind: 'error', title: t('hunt.launchLeaderBtn'), message: String(err?.message || err) });
+      }
+    });
+
+    container.querySelector('#hunt-follow-leader')?.addEventListener('click', () => {
+      const leader = resolveLeaderAccount();
+      const targetIds = serverUi.joinMode === 'single' ? state.accounts.map((a) => a.id) : activeJoinAccountIds();
+      followSquadToLeader(targetIds, leader, t('hunt.followLeaderBtn'));
+    });
+
+    const hostInp = container.querySelector('#hunt-follow-host');
+    const triggerFollowHost = async () => {
+      const raw = String(hostInp?.value || '').trim();
+      if (!raw) return;
+      try {
+        const resolved = await invoke('roblox_resolve_user', { input: raw });
+        const ids = activeJoinAccountIds();
+        const res = await invoke('roblox_follow_user', {
+          accountIds: ids,
+          targetUserId: Number(resolved.userId),
+        });
+        showToast({
+          kind: 'success',
+          title: t('hunt.followHostBtn'),
+          message: t('hunt.followLeaderSuccess', { count: res?.queued || ids.length, name: resolved.username }),
+        });
+      } catch (err) {
+        showToast({ kind: 'error', title: t('hunt.followHostBtn'), message: String(err?.message || err) });
+      }
+    };
+    container.querySelector('#hunt-follow-host-btn')?.addEventListener('click', triggerFollowHost);
+    hostInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') triggerFollowHost();
+    });
+
+    const vipInp = container.querySelector('#hunt-vip-link');
+    vipInp?.addEventListener('input', () => {
+      huntStore.vipServerLink = vipInp.value.trim();
+      saveHuntStore();
+    });
+    container.querySelector('#hunt-vip-launch')?.addEventListener('click', () => {
+      const ids = activeJoinAccountIds();
+      launchSquadVip(ids, t('hunt.vipLaunchBtn'));
+    });
+
     container.querySelectorAll('[data-hunt-fm-mins]').forEach((btn) => {
       btn.addEventListener('click', () => {
         startMoonTimer(Number(btn.dataset.huntFmMins) || 10, btn.dataset.huntFmMode || 'until_fm', getLastHoppedJobId());
@@ -750,21 +936,6 @@ export function renderHuntTab(container) {
       serverUi.singleAccountId = e.target.value;
     });
 
-    const pasteInp = container.querySelector('#hunt-paste-job');
-    const triggerPaste = async () => {
-      const extracted = extractJobId(pasteInp?.value || '');
-      if (!extracted) {
-        showToast({ kind: 'warning', title: t('charts.fmJoinJobBtn'), message: t('charts.fmInvalidJob') });
-        return;
-      }
-      const ok = await hopTargetAccounts(activeJoinAccountIds(), extracted, t('charts.fmJoinJobBtn'), container);
-      if (ok && pasteInp) pasteInp.value = '';
-    };
-    container.querySelector('#hunt-join-pasted')?.addEventListener('click', triggerPaste);
-    pasteInp?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') triggerPaste();
-    });
-
     container.querySelectorAll('[data-slot-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         serverUi.minSlots = Number(btn.dataset.slotPreset) || 1;
@@ -775,7 +946,7 @@ export function renderHuntTab(container) {
 
     container.querySelector('#hunt-sort-order')?.addEventListener('change', (e) => {
       serverUi.sortOrder = e.target.value === 'Asc' ? 'Asc' : 'Desc';
-      fetchSea3Servers(false, container);
+      fetchRootServers(false, container);
     });
     container.querySelector('#hunt-max-ping')?.addEventListener('change', (e) => {
       serverUi.maxPing = Number(e.target.value) || 0;
@@ -783,10 +954,10 @@ export function renderHuntTab(container) {
     });
     container.querySelector('#hunt-exclude-full')?.addEventListener('change', (e) => {
       serverUi.excludeFull = Boolean(e.target.checked);
-      fetchSea3Servers(false, container);
+      fetchRootServers(false, container);
     });
-    container.querySelector('#hunt-reload-servers')?.addEventListener('click', () => fetchSea3Servers(false, container));
-    container.querySelector('#hunt-load-more')?.addEventListener('click', () => fetchSea3Servers(true, container));
+    container.querySelector('#hunt-reload-servers')?.addEventListener('click', () => fetchRootServers(false, container));
+    container.querySelector('#hunt-load-more')?.addEventListener('click', () => fetchRootServers(true, container));
     container.querySelector('#hunt-reset-visited')?.addEventListener('click', () => {
       visitedJobs.clear();
       renderServerListSection(container);
@@ -794,17 +965,17 @@ export function renderHuntTab(container) {
     container.querySelector('#hunt-hop-next')?.addEventListener('click', () => {
       const ids = activeJoinAccountIds();
       const needed = Math.max(serverUi.minSlots, ids.length);
-      hopBestSea3Server({
+      hopBestRootServer({
         accountIds: ids,
         minSlots: needed,
         preferredSort: serverUi.sortOrder,
-        label: ids.length > 1 ? t('hunt.hopSquadBtn') : t('charts.fmHopNext'),
+        label: ids.length > 1 ? t('hunt.hopSquadBtn') : t('charts.fmHopBtn'),
         container,
       });
     });
 
     if (!serverUi.loadedOnce && !serverUi.loading) {
-      fetchSea3Servers(false, container);
+      fetchRootServers(false, container);
     } else {
       renderServerListSection(container);
     }
@@ -817,15 +988,14 @@ export function renderHuntTab(container) {
       saveHuntStore();
       renderHuntTab(container);
     });
-    container.querySelector('#v4-hop-squad')?.addEventListener('click', () => {
+    container.querySelector('#v4-join-vip')?.addEventListener('click', () => {
       const ids = huntStore.v4SquadIds.filter((id) => state.accounts.some((a) => a.id === id));
-      hopBestSea3Server({
-        accountIds: ids,
-        minSlots: Math.max(3, ids.length),
-        preferredSort: 'Desc',
-        label: t('hunt.subtabV4'),
-        container: null,
-      });
+      launchSquadVip(ids, t('hunt.subtabV4'));
+    });
+    container.querySelector('#v4-follow-squad')?.addEventListener('click', () => {
+      const ids = huntStore.v4SquadIds.filter((id) => state.accounts.some((a) => a.id === id));
+      const leader = resolveLeaderAccount(ids);
+      followSquadToLeader(ids, leader, t('hunt.subtabV4'));
     });
     container.querySelectorAll('[data-v4-squad]').forEach((cb) => {
       cb.addEventListener('change', () => {
@@ -867,15 +1037,14 @@ export function renderHuntTab(container) {
       saveHuntStore();
       renderHuntTab(container);
     });
-    container.querySelector('#levi-hop-quiet')?.addEventListener('click', () => {
+    container.querySelector('#levi-join-vip')?.addEventListener('click', () => {
       const ids = huntStore.leviSquadIds.filter((id) => state.accounts.some((a) => a.id === id));
-      hopBestSea3Server({
-        accountIds: ids,
-        minSlots: Math.max(5, ids.length),
-        preferredSort: 'Asc',
-        label: t('hunt.subtabLevi'),
-        container: null,
-      });
+      launchSquadVip(ids, t('hunt.subtabLevi'));
+    });
+    container.querySelector('#levi-follow-squad')?.addEventListener('click', () => {
+      const ids = huntStore.leviSquadIds.filter((id) => state.accounts.some((a) => a.id === id));
+      const leader = resolveLeaderAccount(ids);
+      followSquadToLeader(ids, leader, t('hunt.subtabLevi'));
     });
     container.querySelectorAll('[data-levi-bribe]').forEach((btn) => {
       btn.addEventListener('click', () => {

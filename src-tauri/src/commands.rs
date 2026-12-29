@@ -1743,6 +1743,131 @@ pub async fn roblox_hop_squad(
     Ok(QueuedResponse { queued })
 }
 
+#[tauri::command]
+pub async fn roblox_resolve_user(
+    state: State<'_, Arc<AppState>>,
+    input: String,
+) -> Result<roblox_api::ResolvedUser, String> {
+    roblox_api::resolve_user_identifier(&state.http, &input).await
+}
+
+#[tauri::command]
+pub async fn roblox_follow_user(
+    state: State<'_, Arc<AppState>>,
+    account_ids: Vec<String>,
+    target_user_id: u64,
+) -> Result<QueuedResponse, String> {
+    if state.vault.read().locked {
+        return Err("Vault is locked — unlock Frieren Manager first".to_string());
+    }
+    if target_user_id == 0 {
+        return Err("Target UserId không hợp lệ.".to_string());
+    }
+    // Automatically skip the target leader account itself so we never close/self-follow it
+    let accounts_snapshot = state.accounts.read().clone();
+    let mut follower_ids = Vec::new();
+    for id in account_ids {
+        if follower_ids.contains(&id) {
+            continue;
+        }
+        let is_self = accounts_snapshot
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.user_id == target_user_id)
+            .unwrap_or(false);
+        if !is_self {
+            follower_ids.push(id);
+        }
+    }
+    if follower_ids.is_empty() {
+        return Err(
+            "Không có tài khoản phụ nào khác Acc chính để Follow. Hãy chọn thêm tài khoản trong đội hình.".to_string(),
+        );
+    }
+
+    let queued = follower_ids.len();
+    let stagger = state.settings.read().launch_stagger_ms.max(800);
+    let st = Arc::clone(&*state);
+
+    st.push_log(
+        "LAUNCH",
+        "info",
+        format!("Follow User queued: {queued} account(s) -> User #{target_user_id}"),
+        format!("targetUserId={target_user_id}"),
+    );
+
+    tokio::spawn(async move {
+        for (idx, aid) in follower_ids.iter().enumerate() {
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(stagger)).await;
+                launcher::wait_for_launch_cpu_guard(&st).await;
+            }
+            if let Err(err) = launcher::follow_user_account(&st, aid, target_user_id).await {
+                st.push_log(
+                    "ERR",
+                    "error",
+                    format!("Follow User failed: {err}"),
+                    format!("accountId={aid}"),
+                );
+            }
+        }
+    });
+
+    Ok(QueuedResponse { queued })
+}
+
+#[tauri::command]
+pub async fn roblox_hop_target(
+    state: State<'_, Arc<AppState>>,
+    account_ids: Vec<String>,
+    place_id: Option<String>,
+    server_link: Option<String>,
+) -> Result<QueuedResponse, String> {
+    if state.vault.read().locked {
+        return Err("Vault is locked — unlock Frieren Manager first".to_string());
+    }
+    if account_ids.is_empty() {
+        return Err("Hãy chọn ít nhất 1 tài khoản.".to_string());
+    }
+    if let Some(ref p) = place_id {
+        if launcher::is_restricted_subplace(p) {
+            return Err(
+                "Roblox chặn vào trực tiếp subplace Sea 2/Sea 3 (Error Code 524). Hãy dùng Root Place 2753915549 hoặc Follow Acc chính.".to_string(),
+            );
+        }
+    }
+    let mut unique_ids = Vec::new();
+    for id in account_ids {
+        if !unique_ids.contains(&id) {
+            unique_ids.push(id);
+        }
+    }
+    let queued = unique_ids.len();
+    let stagger = state.settings.read().launch_stagger_ms.max(800);
+    let st = Arc::clone(&*state);
+
+    tokio::spawn(async move {
+        for (idx, aid) in unique_ids.iter().enumerate() {
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(stagger)).await;
+                launcher::wait_for_launch_cpu_guard(&st).await;
+            }
+            if let Err(err) =
+                launcher::hop_account_target(&st, aid, place_id.clone(), server_link.clone()).await
+            {
+                st.push_log(
+                    "ERR",
+                    "error",
+                    format!("Hop target failed: {err}"),
+                    format!("accountId={aid}"),
+                );
+            }
+        }
+    });
+
+    Ok(QueuedResponse { queued })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

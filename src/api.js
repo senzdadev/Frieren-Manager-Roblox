@@ -819,6 +819,9 @@ async function mockInvoke(cmd, args = {}) {
     }
     case 'roblox_hop_server': {
       const placeId = String(args.placeId || '').trim();
+      if (placeId === '7449423635' || placeId === '4442272183') {
+        throw new Error('Roblox chặn vào trực tiếp subplace Sea 2/Sea 3 (Error Code 524). Hãy dùng Follow Acc chính hoặc Root Place 2753915549.');
+      }
       const rawJob = String(args.jobId || '').trim();
       const match = rawJob.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
       const jobId = match ? match[1].toLowerCase() : rawJob;
@@ -836,6 +839,45 @@ async function mockInvoke(cmd, args = {}) {
         await mockInvoke('roblox_hop_server', { accountId, placeId: args.placeId, jobId: args.jobId });
       }
       pushMockLog('LAUNCH', 'info', `Squad hopped ${ids.length} account(s) to Place ${args.placeId}`, `jobId=${String(args.jobId || '').slice(0, 13)}…`);
+      return { queued: ids.length };
+    }
+    case 'roblox_resolve_user': {
+      const raw = String(args.input || '').trim().replace(/^@/, '');
+      if (!raw) throw new Error('Hãy nhập Username hoặc UserId Roblox.');
+      if (/^\d+$/.test(raw)) {
+        return { userId: Number(raw), username: `Player_${raw}`, displayName: `Player_${raw}` };
+      }
+      return { userId: 999888777, username: raw, displayName: raw };
+    }
+    case 'roblox_follow_user': {
+      const ids = Array.isArray(args.accountIds) ? args.accountIds : [];
+      const targetUid = Number(args.targetUserId || 0);
+      if (!targetUid) throw new Error('Target UserId không hợp lệ.');
+      const followers = ids.filter((id) => {
+        const acc = mockDB.accounts.find((a) => a.id === id);
+        return !acc || Number(acc.userId) !== targetUid;
+      });
+      if (!followers.length) throw new Error('Không có tài khoản phụ nào khác Acc chính để Follow.');
+      for (const accountId of followers) {
+        await mockInvoke('roblox_stop_one', { accountId });
+        await mockInvoke('roblox_launch', { accountId, placeId: '2753915549', serverLink: '', jobId: '' });
+      }
+      pushMockLog('LAUNCH', 'info', `Follow User queued: ${followers.length} account(s) -> User #${targetUid}`);
+      return { queued: followers.length };
+    }
+    case 'roblox_hop_target': {
+      const ids = Array.isArray(args.accountIds) ? args.accountIds : [];
+      if (!ids.length) throw new Error('Hãy chọn ít nhất 1 tài khoản.');
+      for (const accountId of ids) {
+        await mockInvoke('roblox_stop_one', { accountId });
+        await mockInvoke('roblox_launch', {
+          accountId,
+          placeId: args.placeId || '2753915549',
+          serverLink: args.serverLink || '',
+          jobId: '',
+        });
+      }
+      pushMockLog('LAUNCH', 'info', `Hopped ${ids.length} account(s) via Root Place / VIP`);
       return { queued: ids.length };
     }
     case 'perf_set_headless': {

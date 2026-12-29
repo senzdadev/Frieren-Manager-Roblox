@@ -182,7 +182,7 @@ function renderGeneralPane(s) {
       <div class="setting-row" data-search-text="quit exit update cập nhật thoát ứng dụng">
         <div class="setting-info">
           <div class="setting-label">Frieren Manager</div>
-          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.3')}</div>
+          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.4')}</div>
         </div>
         <div class="setting-control" style="gap:8px;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-check-update">${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}</button>
@@ -293,6 +293,8 @@ function renderPerformancePane(s) {
           <button type="button" class="btn btn-sm btn-soft" id="btn-clear-standby-ram">${icon('ram', 14)} ${escapeHtml(t('settings.clearStandbyRamBtn'))}</button>
         </div>
       </div>
+
+      ${renderToggleRow('equalTabMode', t('settings.equalTabMode'), t('settings.equalTabModeDesc'), s.equalTabMode !== false)}
 
       <div class="setting-row" data-search-text="${escapeHtml((t('settings.headlessMode') + ' ' + t('settings.headlessModeDesc')).toLowerCase())}">
         <div class="setting-info">
@@ -1014,7 +1016,7 @@ function bindSettingsEvents(container) {
         showToast({ kind: 'gold', title: t('settings.updateAvailableTitle', { ver: res.latestVersion }), message: res.notes || t('settings.updateAvailableDesc'), duration: 6000 });
       } else {
         btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
-        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.3'})` });
+        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.4'})` });
       }
     } catch (err) {
       btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;

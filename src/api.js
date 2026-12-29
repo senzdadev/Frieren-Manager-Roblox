@@ -133,6 +133,7 @@ const mockDB = {
     ramLockEnabled: false,
     ramLockMb: 200,
     tileMonitor: -1,
+    equalTabMode: true,
     bgCpuCapPercent: 15,
     preferECoresBg: true,
     autoMinimizeBgSec: 0,

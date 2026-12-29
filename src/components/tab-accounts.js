@@ -115,10 +115,12 @@ function renderAccountCard(acc, idx) {
         </span>
         ${
           inst
-            ? `<span class="badge ${inst.isForeground || inst.cpuPriority === 'efficiency' ? 'badge-running' : ''}" data-inst-health="${escapeHtml(acc.id)}" title="${escapeHtml(inst.cpuPriority || 'normal')}">
+            ? `<span class="badge ${inst.cpuPriority === 'balanced' ? 'badge-accent' : inst.isForeground || inst.cpuPriority === 'efficiency' ? 'badge-running' : ''}" data-inst-health="${escapeHtml(acc.id)}" title="${escapeHtml(inst.cpuPriority || 'normal')}">
                  ${inst.cpuPriority === 'efficiency' && !inst.isForeground ? icon('leaf', 11) + ' ' : ''}
                  ${escapeHtml(
-                   inst.isForeground
+                   inst.cpuPriority === 'balanced'
+                     ? t('accounts.healthBalanced', { ram: inst.ramMb || 0 })
+                     : inst.isForeground
                      ? t('accounts.healthForeground')
                      : inst.cpuPriority === 'efficiency'
                      ? t('accounts.healthEco', { ram: inst.ramMb || 0 })
@@ -259,6 +261,14 @@ export function renderAccountsTab(container) {
             <span class="lb-switch-track"><span class="lb-switch-thumb"></span></span>
           </span>
         </label>
+        <label class="afk-pill ${s.equalTabMode !== false ? 'active-glow' : ''}" style="cursor:pointer;">
+          ${icon('sliders', 14)}
+          <span>${escapeHtml(t('accounts.equalTabsQuick'))}</span>
+          <span class="lb-switch" style="transform:scale(0.84);">
+            <input type="checkbox" id="quick-equal-tabs" ${s.equalTabMode !== false ? 'checked' : ''} />
+            <span class="lb-switch-track"><span class="lb-switch-thumb"></span></span>
+          </span>
+        </label>
         <label class="afk-pill ${s.ramLockEnabled ? 'active-glow' : ''}" style="cursor:pointer;">
           ${icon('lock', 14)}
           <span>${escapeHtml(t('accounts.ramLockQuick', { mb: s.ramLockMb || 200 }))}</span>
@@ -378,12 +388,16 @@ export function patchAccountMetricsInPlace(deltas) {
       const isFg = Boolean(d.isForeground);
       const prio = d.cpuPriority || 'normal';
       healthEl.title = prio;
-      healthEl.classList.toggle('badge-running', isFg || prio === 'efficiency');
-      const label = isFg
-        ? t('accounts.healthForeground')
-        : prio === 'efficiency'
-        ? t('accounts.healthEco', { ram: ramMb })
-        : t('accounts.healthBackground', { ram: ramMb });
+      healthEl.classList.toggle('badge-accent', prio === 'balanced');
+      healthEl.classList.toggle('badge-running', prio !== 'balanced' && (isFg || prio === 'efficiency'));
+      const label =
+        prio === 'balanced'
+          ? t('accounts.healthBalanced', { ram: ramMb })
+          : isFg
+          ? t('accounts.healthForeground')
+          : prio === 'efficiency'
+          ? t('accounts.healthEco', { ram: ramMb })
+          : t('accounts.healthBackground', { ram: ramMb });
       healthEl.innerHTML = `${prio === 'efficiency' && !isFg ? icon('leaf', 11) + ' ' : ''}${escapeHtml(label)}`;
     }
   }
@@ -543,6 +557,19 @@ function bindAccountsEvents(container) {
       e.target.checked = !enabled;
       showToast({ kind: 'error', title: t('settings.ramLockTitle'), message: String(err?.message || err) });
     }
+  });
+
+  // Quick Equal Multi-Tab Parity Toggle
+  container.querySelector('#quick-equal-tabs')?.addEventListener('change', async (e) => {
+    const equalTabMode = e.target.checked;
+    state.settings = await invoke('settings_save', { patch: { equalTabMode } });
+    notify('settings');
+    renderAccountsTab(container);
+    showToast({
+      kind: equalTabMode ? 'success' : 'info',
+      title: t('accounts.equalTabsQuick'),
+      message: equalTabMode ? t('settings.equalTabModeOnToast') : 'OFF',
+    });
   });
 
   // Quick Auto-Relaunch Toggle
@@ -816,6 +843,16 @@ function bindAccountsEvents(container) {
         </div>
         <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
           <div>
+            <div style="font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px;color:var(--accent);">${icon('sliders', 13)} ${escapeHtml(t('settings.equalTabMode'))}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(t('settings.equalTabModeShort'))}</div>
+          </div>
+          <span class="lb-switch">
+            <input type="checkbox" id="pop-equal-tabs" ${s.equalTabMode !== false ? 'checked' : ''} />
+            <span class="lb-switch-track"><span class="lb-switch-thumb"></span></span>
+          </span>
+        </label>
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
+          <div>
             <div style="font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px;color:var(--success);">${icon('leaf', 13)} ${escapeHtml(t('settings.efficiencyMode'))}</div>
             <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(t('settings.efficiencyModeDesc'))}</div>
           </div>
@@ -912,6 +949,11 @@ function bindAccountsEvents(container) {
             showToast({ kind: 'error', title: t('accounts.clearStandbyRam'), message: String(err?.message || err) });
           }
           closePopover();
+        });
+        panel.querySelector('#pop-equal-tabs')?.addEventListener('change', async (ev) => {
+          state.settings = await invoke('settings_save', { patch: { equalTabMode: ev.target.checked } });
+          notify('settings');
+          renderAccountsTab(container);
         });
         panel.querySelector('#pop-efficiency-mode')?.addEventListener('change', async (ev) => {
           state.settings = await invoke('settings_save', { patch: { efficiencyMode: ev.target.checked, backgroundCpuMode: ev.target.checked ? 'efficiency' : 'below_normal' } });

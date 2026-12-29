@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.3";
+pub const APP_VERSION: &str = "1.0.4";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
 
@@ -41,6 +41,8 @@ pub struct PerfModeSnapshot {
     pub auto_ram_trim: bool,
     pub background_cpu_mode: String,
     pub cpu_affinity_reserve_cores: bool,
+    #[serde(default = "default_true")]
+    pub equal_tab_mode: bool,
     #[serde(default)]
     pub prior_fflags: HashMap<String, Option<serde_json::Value>>,
 }
@@ -312,6 +314,9 @@ pub struct AppSettings {
     pub prefer_e_cores_bg: bool,
     #[serde(default)]
     pub auto_minimize_bg_sec: u32,
+    // V9.1 Equal Multi-Tab Parity Mode (uniform FPS across all visible tabs)
+    #[serde(default = "default_true")]
+    pub equal_tab_mode: bool,
     // V6 Snapshot for clean restore when toggling Headless / Anti-Overload OFF
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perf_mode_snapshot: Option<PerfModeSnapshot>,
@@ -385,6 +390,7 @@ impl Default for AppSettings {
             bg_cpu_cap_percent: default_bg_cpu_cap_percent(),
             prefer_e_cores_bg: true,
             auto_minimize_bg_sec: 0,
+            equal_tab_mode: true,
             perf_mode_snapshot: None,
         }
     }
@@ -745,6 +751,7 @@ mod tests {
         assert_eq!(s.bg_cpu_cap_percent, 15);
         assert!(s.prefer_e_cores_bg);
         assert_eq!(s.auto_minimize_bg_sec, 0);
+        assert!(s.equal_tab_mode);
     }
 
     #[test]

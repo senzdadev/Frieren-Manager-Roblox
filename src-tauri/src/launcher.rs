@@ -245,9 +245,18 @@ pub async fn launch_account(
         "RobloxPlayerBeta.exe not found. Please install Roblox or set Custom Install Path in Settings.".to_string()
     })?;
 
-    let mut server_link = server_link_override
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| account.server_link.clone());
+    let has_explicit_job = job_id_override
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    // Explicit public JobId jump bypasses saved VIP server_link so we never waste a share-link lookup
+    let mut server_link = if has_explicit_job {
+        String::new()
+    } else {
+        server_link_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| account.server_link.clone())
+    };
     let mut place_id = place_id_override
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| account.place_id.clone());
@@ -565,6 +574,34 @@ pub async fn relaunch_account(
     launch_account(state, account_id, None, None, None).await
 }
 
+pub fn validate_hop_target(place_id: &str, job_id: &str) -> Result<(String, String), String> {
+    let clean_place = place_id.trim().to_string();
+    if clean_place.is_empty() || !clean_place.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Place ID must be numeric".to_string());
+    }
+    let clean_job = roblox_api::extract_job_id_from_text(job_id)
+        .unwrap_or_else(|| job_id.trim().to_string());
+    if clean_job.is_empty() || clean_job.chars().any(|c| c.is_whitespace()) {
+        return Err("JobId không hợp lệ (cần đúng mã UUID server Roblox)".to_string());
+    }
+    Ok((clean_place, clean_job))
+}
+
+pub async fn hop_account(
+    state: &Arc<AppState>,
+    account_id: &str,
+    place_id: String,
+    job_id: String,
+) -> Result<RunningInstance, String> {
+    let (clean_place, clean_job) = validate_hop_target(&place_id, &job_id)?;
+
+    if crate::commands::stop_one_instance(state, account_id).is_some() {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    launch_account(state, account_id, Some(clean_place), None, Some(clean_job)).await
+}
+
 pub fn clear_roblox_cache() -> Result<f64, String> {
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -674,5 +711,18 @@ mod tests {
         // When direct PID is present and not excluded, prefer it directly
         let picked_direct = select_spawned_pid(400, &after, &excluded, spawn_t, &times);
         assert_eq!(picked_direct, 400);
+    }
+
+    #[test]
+    fn validates_and_extracts_hop_target_cleanly() {
+        let (p, j) = validate_hop_target(
+            " 7449423635 ",
+            "Full Moon Sea 3! JobId: `12F29DE5-8736-4214-91EF-37BBA337D978`",
+        )
+        .unwrap();
+        assert_eq!(p, "7449423635");
+        assert_eq!(j, "12f29de5-8736-4214-91ef-37bba337d978");
+        assert!(validate_hop_target("abc", "12f29de5-8736-4214-91ef-37bba337d978").is_err());
+        assert!(validate_hop_target("7449423635", "invalid job id with spaces").is_err());
     }
 }

@@ -18,6 +18,7 @@ import { closeAllOverlays, openHelpModal } from './components/modals.js';
 import { renderAccountsTab, updateTelemetryDom, patchAccountMetricsInPlace } from './components/tab-accounts.js';
 import { renderGroupsTab } from './components/tab-groups.js';
 import { renderChartsTab, loadCharts } from './components/tab-charts.js';
+import { renderHuntTab } from './components/tab-hunt.js';
 import { renderMixerTab } from './components/tab-mixer.js';
 import { renderTrackingTab } from './components/tab-tracking.js';
 import { renderSettingsTab, applyVisualSettings } from './components/tab-settings.js';
@@ -27,6 +28,7 @@ const TAB_ORDER = [
   { id: 'accounts', icon: 'users' },
   { id: 'groups', icon: 'layers' },
   { id: 'charts', icon: 'flame' },
+  { id: 'hunt', icon: 'moon' },
   { id: 'mixer', icon: 'sliders' },
   { id: 'tracking', icon: 'radar' },
   { id: 'settings', icon: 'settings' },
@@ -123,6 +125,7 @@ function renderPanel(tabId) {
     case 'accounts': renderAccountsTab(el); break;
     case 'groups': renderGroupsTab(el); break;
     case 'charts': renderChartsTab(el); break;
+    case 'hunt': renderHuntTab(el); break;
     case 'mixer': renderMixerTab(el); break;
     case 'tracking': renderTrackingTab(el); break;
     case 'settings': renderSettingsTab(el); break;
@@ -209,7 +212,7 @@ function wireChromeEvents() {
     if (!document.getElementById('vault-lock-overlay')?.classList.contains('hidden')) return;
 
     const num = Number(e.key);
-    if (num >= 1 && num <= 7) {
+    if (num >= 1 && num <= TAB_ORDER.length) {
       switchTab(TAB_ORDER[num - 1].id, true);
     }
   });
@@ -311,6 +314,7 @@ async function wireTauriEvents() {
     renderTitlebarChrome();
     if (state.activeTab === 'accounts') renderPanel('accounts');
     if (state.activeTab === 'groups') renderPanel('groups');
+    if (state.activeTab === 'hunt') renderPanel('hunt');
     if (state.activeTab === 'tracking') renderPanel('tracking');
   });
 
@@ -398,6 +402,7 @@ function wireStoreSubscriptions() {
   subscribe('accounts', () => {
     renderPanel('accounts');
     if (state.activeTab === 'groups') renderPanel('groups');
+    if (state.activeTab === 'hunt') renderPanel('hunt');
     if (state.activeTab === 'tracking') renderPanel('tracking');
   });
   subscribe('groups', () => renderPanel('groups'));

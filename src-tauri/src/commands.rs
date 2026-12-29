@@ -1480,8 +1480,19 @@ pub async fn games_servers(
     state: State<'_, Arc<AppState>>,
     place_id: String,
     cursor: Option<String>,
+    sort_order: Option<String>,
+    exclude_full: Option<bool>,
+    limit: Option<u32>,
 ) -> Result<ServerListResponse, String> {
-    roblox_api::fetch_public_servers(&state.http, &place_id, cursor.as_deref()).await
+    roblox_api::fetch_public_servers(
+        &state.http,
+        &place_id,
+        cursor.as_deref(),
+        sort_order.as_deref(),
+        exclude_full,
+        limit,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1667,6 +1678,69 @@ pub async fn roblox_relaunch(
     account_id: String,
 ) -> Result<RunningInstance, String> {
     launcher::relaunch_account(&state, &account_id).await
+}
+
+#[tauri::command]
+pub async fn roblox_hop_server(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    place_id: String,
+    job_id: String,
+) -> Result<RunningInstance, String> {
+    launcher::hop_account(&state, &account_id, place_id, job_id).await
+}
+
+#[tauri::command]
+pub async fn roblox_hop_squad(
+    state: State<'_, Arc<AppState>>,
+    account_ids: Vec<String>,
+    place_id: String,
+    job_id: String,
+) -> Result<QueuedResponse, String> {
+    if state.vault.read().locked {
+        return Err("Vault is locked — unlock Frieren Manager first".to_string());
+    }
+    if account_ids.is_empty() {
+        return Err("Hãy chọn ít nhất 1 tài khoản trong đội hình.".to_string());
+    }
+    let (clean_place, clean_job) = launcher::validate_hop_target(&place_id, &job_id)?;
+    let mut unique_ids = Vec::new();
+    for id in account_ids {
+        if !unique_ids.contains(&id) {
+            unique_ids.push(id);
+        }
+    }
+    let queued = unique_ids.len();
+    let stagger = state.settings.read().launch_stagger_ms.max(800);
+    let st = Arc::clone(&*state);
+
+    st.push_log(
+        "LAUNCH",
+        "info",
+        format!("Squad hop queued for {queued} account(s) -> Place {clean_place}"),
+        format!("jobId={clean_job}"),
+    );
+
+    tokio::spawn(async move {
+        for (idx, aid) in unique_ids.iter().enumerate() {
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(stagger)).await;
+                launcher::wait_for_launch_cpu_guard(&st).await;
+            }
+            if let Err(err) =
+                launcher::hop_account(&st, aid, clean_place.clone(), clean_job.clone()).await
+            {
+                st.push_log(
+                    "ERR",
+                    "error",
+                    format!("Squad hop failed: {err}"),
+                    format!("accountId={aid}"),
+                );
+            }
+        }
+    });
+
+    Ok(QueuedResponse { queued })
 }
 
 #[cfg(test)]

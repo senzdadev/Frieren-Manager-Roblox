@@ -204,10 +204,10 @@ button {
   line-height: 1.2;
 }
 
-/* Compact icon-only tooltip on standard/narrow widths (<1360px) */
-@media (max-width: 1360px) {
+/* Compact icon-only tooltip on standard/narrow widths (<1460px for 8 tabs) */
+@media (max-width: 1460px) {
   .nav-tab-btn {
-    padding: 0 11px;
+    padding: 0 10px;
   }
   .nav-tab-btn .nav-label {
     display: none;
@@ -247,7 +247,7 @@ button {
   transform: translate3d(-50%, 0, 0);
 }
 
-@media (min-width: 1361px) {
+@media (min-width: 1461px) {
   .nav-tab-btn::after {
     display: none;
   }
@@ -1387,6 +1387,10 @@ button {
   animation: drawerSlideIn calc(300ms * var(--motion-scale)) var(--ease-liquid) forwards;
 }
 
+.drawer-panel.drawer-wide {
+  width: 560px;
+}
+
 .drawer-head {
   display: flex;
   align-items: center;
@@ -1401,7 +1405,167 @@ button {
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+}
+
+.fm-cta-btn {
+  background: var(--gold-soft);
+  border-color: var(--gold-border);
+  color: var(--gold);
+  font-weight: 600;
+}
+
+.fm-cta-btn:hover:not(:disabled) {
+  background: var(--gold);
+  color: #0b1120;
+  border-color: var(--gold);
+}
+
+.fm-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  color: var(--gold);
+}
+
+.fm-live-pill.is-active-fm {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.sea-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.sea-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-input);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+}
+
+.sea-pill:hover {
+  border-color: var(--glass-border-strong);
+  color: var(--text-primary);
+}
+
+.sea-pill.active {
+  background: var(--gold-soft);
+  border-color: var(--gold-border);
+  color: var(--gold);
+}
+
+.fm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px;
+  border-radius: var(--radius-md);
+  background: var(--glass-bg);
+  border: 1px solid var(--gold-border);
+}
+
+.fm-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-input);
+  border: 1px solid var(--glass-border);
+}
+
+.fm-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--gold);
+}
+
+.fm-hop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fm-timer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fm-phase-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.fm-timer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  color: var(--gold);
+}
+
+.fm-timer-bar.is-active-fm {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.server-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.server-filters .select-sm {
+  height: 30px;
+  padding: 0 26px 0 9px;
+  font-size: 12px;
+  flex: 1;
+  min-width: 130px;
+}
+
+.fm-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.fm-check-label input {
+  accent-color: var(--accent);
 }
 
 .server-list {
@@ -1419,6 +1583,225 @@ button {
   border-radius: var(--radius-sm);
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
+}
+
+.server-row.is-visited {
+  opacity: 0.65;
+  border-style: dashed;
+}
+
+/* ==========================================================================
+   TAB 4: BLOX FRUITS SEA 3 HUNT (Full Moon, Race V4 & Leviathan)
+   ========================================================================== */
+.hunt-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .hunt-bento {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hunt-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hunt-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hunt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hunt-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.hunt-card-title svg {
+  color: var(--gold);
+  flex-shrink: 0;
+}
+
+.hunt-steps-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.hunt-server-scroll {
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.hunt-empty-note {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 14px 4px;
+}
+
+.hunt-status-banner {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  border-width: 1px;
+}
+
+.hunt-status-banner.is-ok {
+  border-color: var(--success-border);
+  background: linear-gradient(90deg, var(--success-soft), var(--glass-bg-elevated));
+}
+
+.hunt-status-banner.is-warn {
+  border-color: var(--gold-border);
+  background: linear-gradient(90deg, var(--gold-soft), var(--glass-bg-elevated));
+}
+
+.hunt-status-banner.is-danger {
+  border-color: var(--danger-border, rgba(248, 113, 113, 0.45));
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.14), var(--glass-bg-elevated));
+}
+
+.hunt-banner-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.hunt-banner-msg {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.hunt-banner-sub {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.hunt-accounts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 12px;
+}
+
+.hunt-acc-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hunt-acc-card.is-selected {
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 1px var(--gold-border), var(--shadow-sm);
+}
+
+.hunt-acc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hunt-progress-track {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-input);
+  overflow: hidden;
+}
+
+.hunt-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--accent), var(--gold));
+  transition: width 260ms var(--ease-liquid);
+}
+
+.hunt-progress-fill.is-ok {
+  background: linear-gradient(90deg, var(--success), var(--accent));
+}
+
+.hunt-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hunt-stepper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.spy-bribe-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.levi-flow-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 960px) {
+  .levi-flow-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.levi-flow-step {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.levi-flow-step.done {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 /* ==========================================================================

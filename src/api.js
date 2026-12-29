@@ -817,6 +817,27 @@ async function mockInvoke(cmd, args = {}) {
       emitMock('instances-updated', [...mockDB.instances]);
       return { ...inst };
     }
+    case 'roblox_hop_server': {
+      const placeId = String(args.placeId || '').trim();
+      const rawJob = String(args.jobId || '').trim();
+      const match = rawJob.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
+      const jobId = match ? match[1].toLowerCase() : rawJob;
+      if (!/^\d+$/.test(placeId)) throw new Error('Place ID must be numeric');
+      if (!jobId || /\s/.test(jobId)) throw new Error('JobId không hợp lệ');
+      await mockInvoke('roblox_stop_one', { accountId: args.accountId });
+      const inst = await mockInvoke('roblox_launch', { accountId: args.accountId, placeId, serverLink: '', jobId });
+      pushMockLog('LAUNCH', 'info', `Hopped server to Place ${placeId}`, `jobId=${jobId.slice(0, 13)}…`);
+      return { ...inst };
+    }
+    case 'roblox_hop_squad': {
+      const ids = Array.isArray(args.accountIds) ? args.accountIds : [];
+      if (!ids.length) throw new Error('Hãy chọn ít nhất 1 tài khoản trong đội hình.');
+      for (const accountId of ids) {
+        await mockInvoke('roblox_hop_server', { accountId, placeId: args.placeId, jobId: args.jobId });
+      }
+      pushMockLog('LAUNCH', 'info', `Squad hopped ${ids.length} account(s) to Place ${args.placeId}`, `jobId=${String(args.jobId || '').slice(0, 13)}…`);
+      return { queued: ids.length };
+    }
     case 'perf_set_headless': {
       const enabled = Boolean(args.enabled);
       mockDB.settings.headlessMode = enabled;
@@ -881,16 +902,30 @@ async function mockInvoke(cmd, args = {}) {
         message: `Đã dọn Standby RAM & nén ${n} tiến trình Roblox`,
       };
     }
-    case 'games_servers':
+    case 'games_servers': {
+      const page1 = [
+        { id: '7b92c4e1-81a0-4f2d-9b34-10fa882e1101', playing: 11, maxPlayers: 12, ping: 54, fps: 59.9 },
+        { id: '2c14f8a9-3d71-41e6-b022-91cd441b7712', playing: 9, maxPlayers: 12, ping: 68, fps: 59.4 },
+        { id: '9e04a2b7-5f18-48c3-8a11-34ef720d9920', playing: 6, maxPlayers: 12, ping: 84, fps: 60.0 },
+        { id: '4d68b1c2-90e4-4a51-9c77-55ab210c4438', playing: 3, maxPlayers: 12, ping: 112, fps: 58.6 },
+        { id: 'f193d0a8-42b7-4e95-a1c2-88de012b4410', playing: 12, maxPlayers: 12, ping: 49, fps: 57.2 },
+      ];
+      const page2 = [
+        { id: 'a441e8c3-1b02-49d8-8f30-77ca510f2205', playing: 8, maxPlayers: 12, ping: 76, fps: 59.8 },
+        { id: 'c882b1d0-6f4a-43e1-9a11-29ef840a6619', playing: 2, maxPlayers: 12, ping: 145, fps: 60.0 },
+      ];
+      let pool = args.cursor === 'page-2' ? [...page2] : [...page1];
+      if (args.excludeFull !== false) pool = pool.filter((s) => s.playing < s.maxPlayers);
+      if (String(args.sortOrder || 'Asc').toLowerCase() === 'desc') {
+        pool.sort((a, b) => b.playing - a.playing);
+      } else {
+        pool.sort((a, b) => a.playing - b.playing);
+      }
       return {
-        servers: [
-          { id: '7b92c4e1-81a0-4f2d-9b34-10fa882e1101', playing: 11, maxPlayers: 12, ping: 48, fps: 59.9 },
-          { id: '2c14f8a9-3d71-41e6-b022-91cd441b7712', playing: 8, maxPlayers: 12, ping: 62, fps: 59.4 },
-          { id: '9e04a2b7-5f18-48c3-8a11-34ef720d9920', playing: 5, maxPlayers: 12, ping: 74, fps: 60.0 },
-          { id: '4d68b1c2-90e4-4a51-9c77-55ab210c4438', playing: 2, maxPlayers: 12, ping: 91, fps: 58.6 },
-        ],
-        nextCursor: null,
+        servers: pool,
+        nextCursor: args.cursor === 'page-2' ? null : 'page-2',
       };
+    }
     case 'games_resolve_target': {
       const input = (args.input || '').trim();
       const idMatch = input.match(/(?:games\/|^)(\d{5,})/);

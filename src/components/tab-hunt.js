@@ -7,6 +7,7 @@ import { state, escapeHtml } from '../state.js';
 import { showToast, moveSubtabPill } from '../motion.js';
 import {
   BLOX_FRUITS_ROOT_PLACE_ID,
+  SEA3_PLACE_ID,
   RACES,
   extractJobId,
   visitedJobs,
@@ -24,8 +25,9 @@ import {
   evaluateLeviathanSquad,
 } from '../sea3-state.js';
 
-// Session-scoped server list state (always queries Root Place 2753915549 to avoid Roblox Error 524)
+// Session-scoped server list state (Root 2753915549 allows direct hop; Sea 3 7449423635 is browse & copy JobId)
 const serverUi = {
+  browsePlaceId: BLOX_FRUITS_ROOT_PLACE_ID,
   servers: [],
   nextCursor: null,
   loading: false,
@@ -125,7 +127,7 @@ async function fetchRootServers(append = false, container = null) {
 
   try {
     const res = await invoke('games_servers', {
-      placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+      placeId: serverUi.browsePlaceId || BLOX_FRUITS_ROOT_PLACE_ID,
       cursor: append ? serverUi.nextCursor : null,
       sortOrder: serverUi.sortOrder,
       excludeFull: serverUi.excludeFull,
@@ -154,7 +156,7 @@ async function fetchRootServers(append = false, container = null) {
   }
 }
 
-async function hopTargetAccountsRootJob(accountIds, jobId, label, container) {
+async function hopTargetAccountsRootJob(accountIds, jobId, label, container, placeIdOverride = '') {
   if (!accountIds.length) {
     showToast({ kind: 'warning', title: label || t('hunt.title'), message: t('groups.noAccountsToAdd') });
     return false;
@@ -164,23 +166,24 @@ async function hopTargetAccountsRootJob(accountIds, jobId, label, container) {
     showToast({ kind: 'warning', title: label || t('charts.fmJoinJobBtn'), message: t('charts.fmInvalidJob') });
     return false;
   }
+  const targetPlace = String(placeIdOverride || BLOX_FRUITS_ROOT_PLACE_ID).trim() || BLOX_FRUITS_ROOT_PLACE_ID;
   try {
     markJobVisited(cleanJob);
     if (accountIds.length === 1) {
       await invoke('roblox_hop_server', {
         accountId: accountIds[0],
-        placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+        placeId: targetPlace,
         jobId: cleanJob,
       });
       showToast({
         kind: 'success',
         title: label || t('charts.fmHopBtn'),
-        message: `Place ${BLOX_FRUITS_ROOT_PLACE_ID} • ${cleanJob.slice(0, 8)}…`,
+        message: `Place ${targetPlace} • ${cleanJob.slice(0, 8)}…`,
       });
     } else {
       const res = await invoke('roblox_hop_squad', {
         accountIds,
-        placeId: BLOX_FRUITS_ROOT_PLACE_ID,
+        placeId: targetPlace,
         jobId: cleanJob,
       });
       showToast({
@@ -315,6 +318,7 @@ function renderServerListSection(container) {
 
   const joinIds = activeJoinAccountIds();
   const joinBtnText = joinIds.length > 1 ? `${t('charts.fmHopBtn')} (${joinIds.length})` : t('charts.fmHopBtn');
+  const isSea3Browse = serverUi.browsePlaceId === SEA3_PLACE_ID;
 
   listEl.innerHTML = filtered
     .map((sv) => {
@@ -331,15 +335,19 @@ function renderServerListSection(container) {
               <span class="mono" style="color:var(--text-muted);">${Number(sv.fps || 60).toFixed(1)} FPS</span>
               ${isVisited ? `<span class="badge" style="font-size:10px;padding:1px 6px;">${escapeHtml(t('charts.fmVisitedBadge'))}</span>` : ''}
             </div>
-            <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(String(sv.id).slice(0, 26))}…</span>
+            <span class="mono selectable" style="font-size:10.5px;color:var(--text-muted);word-break:break-all;">${escapeHtml(String(sv.id))}</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            <button type="button" class="btn btn-xs btn-ghost" data-hunt-copy="${escapeHtml(sv.id)}" title="${escapeHtml(t('charts.fmCopyJob'))}">
-              ${icon('copy', 12)}
+            <button type="button" class="btn btn-xs ${isSea3Browse ? 'btn-soft' : 'btn-ghost'}" data-hunt-copy="${escapeHtml(sv.id)}" title="${escapeHtml(t('charts.fmCopyJob'))}">
+              ${icon('copy', 12)}${isSea3Browse ? ` <span>${escapeHtml(t('charts.fmCopyJob'))}</span>` : ''}
             </button>
-            <button type="button" class="btn btn-xs btn-primary" data-hunt-join="${escapeHtml(sv.id)}">
-              ${icon('play', 12)} ${escapeHtml(joinBtnText)}
-            </button>
+            ${
+              isSea3Browse
+                ? ''
+                : `<button type="button" class="btn btn-xs btn-primary" data-hunt-join="${escapeHtml(sv.id)}">
+                     ${icon('play', 12)} ${escapeHtml(joinBtnText)}
+                   </button>`
+            }
           </div>
         </div>
       `;
@@ -428,7 +436,24 @@ function renderFullMoonSubtab() {
           </p>
         </section>
 
-        <!-- Card 2: VIP Server Blox Fruits (Auto Sea 3, Zero Trolls, Zero 524) -->
+        <!-- Card 2: Quick Join by JobId (Root 2753915549 or Any Game) -->
+        <section class="glass-card hunt-card">
+          <div class="hunt-card-head">
+            <span class="hunt-card-title">${icon('code', 15)} <span>${escapeHtml(t('hunt.jobIdCardTitle'))}</span></span>
+          </div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <input id="hunt-paste-job" class="input mono" style="font-size:12px;flex:2;min-width:180px;" placeholder="${escapeHtml(t('charts.fmPastePlaceholder'))}" />
+            <input id="hunt-job-place" class="input mono" style="font-size:12px;width:130px;flex:0 0 130px;" value="${BLOX_FRUITS_ROOT_PLACE_ID}" placeholder="${escapeHtml(t('hunt.jobIdPlacePlaceholder'))}" />
+            <button type="button" class="btn btn-sm btn-primary" id="hunt-join-pasted" style="flex-shrink:0;">
+              ${icon('play', 13)} <span>${escapeHtml(serverUi.joinMode === 'single' ? t('charts.fmJoinJobBtn') : t('hunt.joinPastedSquad'))}</span>
+            </button>
+          </div>
+          <p style="margin:0;font-size:11.5px;color:var(--text-muted);line-height:1.45;">
+            ${escapeHtml(t('hunt.jobIdSea3Warn'))}
+          </p>
+        </section>
+
+        <!-- Card 3: VIP Server Blox Fruits (Auto Sea 3, Zero Trolls, Zero 524) -->
         <section class="glass-card hunt-card">
           <div class="hunt-card-head">
             <span class="hunt-card-title">${icon('lock', 15)} <span>${escapeHtml(t('hunt.vipCardTitle'))}</span></span>
@@ -485,6 +510,17 @@ function renderFullMoonSubtab() {
           </div>
           <button type="button" class="btn btn-xs btn-ghost" id="hunt-reload-servers">${icon('refresh', 13)} ${escapeHtml(t('charts.refreshServers'))}</button>
         </div>
+
+        <div class="segmented" style="align-self:flex-start;flex-wrap:wrap;">
+          <button type="button" class="seg-btn ${serverUi.browsePlaceId !== SEA3_PLACE_ID ? 'active' : ''}" data-browse-place="${BLOX_FRUITS_ROOT_PLACE_ID}">${escapeHtml(t('hunt.serverTabRoot'))}</button>
+          <button type="button" class="seg-btn ${serverUi.browsePlaceId === SEA3_PLACE_ID ? 'active' : ''}" data-browse-place="${SEA3_PLACE_ID}">${escapeHtml(t('hunt.serverTabSea3'))}</button>
+        </div>
+
+        ${
+          serverUi.browsePlaceId === SEA3_PLACE_ID
+            ? `<div class="fm-note" style="padding:7px 10px;">${icon('info', 13)} <span>${escapeHtml(t('hunt.sea3CopyOnlyHint'))}</span></div>`
+            : ''
+        }
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div class="form-group" style="margin:0;">
@@ -911,6 +947,33 @@ export function renderHuntTab(container) {
       if (e.key === 'Enter') triggerFollowHost();
     });
 
+    const pasteJobInp = container.querySelector('#hunt-paste-job');
+    const pastePlaceInp = container.querySelector('#hunt-job-place');
+    const triggerPasteJob = async () => {
+      const extracted = extractJobId(pasteJobInp?.value || '');
+      if (!extracted) {
+        showToast({ kind: 'warning', title: t('charts.fmJoinJobBtn'), message: t('charts.fmInvalidJob') });
+        return;
+      }
+      const placeId = String(pastePlaceInp?.value || BLOX_FRUITS_ROOT_PLACE_ID).trim() || BLOX_FRUITS_ROOT_PLACE_ID;
+      const ok = await hopTargetAccountsRootJob(activeJoinAccountIds(), extracted, t('charts.fmJoinJobBtn'), container, placeId);
+      if (ok && pasteJobInp) pasteJobInp.value = '';
+    };
+    container.querySelector('#hunt-join-pasted')?.addEventListener('click', triggerPasteJob);
+    pasteJobInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') triggerPasteJob();
+    });
+
+    container.querySelectorAll('[data-browse-place]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextPlace = btn.dataset.browsePlace;
+        if (nextPlace === serverUi.browsePlaceId) return;
+        serverUi.browsePlaceId = nextPlace;
+        serverUi.loadedOnce = false;
+        renderHuntTab(container);
+      });
+    });
+
     const vipInp = container.querySelector('#hunt-vip-link');
     vipInp?.addEventListener('input', () => {
       huntStore.vipServerLink = vipInp.value.trim();
@@ -963,6 +1026,10 @@ export function renderHuntTab(container) {
       renderServerListSection(container);
     });
     container.querySelector('#hunt-hop-next')?.addEventListener('click', () => {
+      if (serverUi.browsePlaceId === SEA3_PLACE_ID) {
+        serverUi.browsePlaceId = BLOX_FRUITS_ROOT_PLACE_ID;
+        serverUi.loadedOnce = false;
+      }
       const ids = activeJoinAccountIds();
       const needed = Math.max(serverUi.minSlots, ids.length);
       hopBestRootServer({

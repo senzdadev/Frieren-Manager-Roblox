@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.6";
+pub const APP_VERSION: &str = "1.0.7";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
 

@@ -27,7 +27,7 @@
 
 ### 1. Bộ cài đặt Windows (Khuyên dùng — có Tự động cập nhật)
 1. Vào mục **[Releases](https://github.com/senzdadev/Frieren-Manager-Roblox/releases/latest)**.
-2. Tải tệp **`FrierenManager_1.0.6_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
+2. Tải tệp **`FrierenManager_1.0.7_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
 3. Từ các phiên bản sau, mở app và bấm **Cài đặt → Chung → Kiểm tra cập nhật** (hoặc chờ thông báo tự hiện) để nâng cấp ngay trong app.
 
 ### 2. Bản chạy ngay (Portable)

@@ -15,7 +15,6 @@
 - **Chế độ Headless (`<100 MB`) & Anti-Overload**: Ẩn cửa sổ, khóa `5 FPS`, bật **Windows 11 Efficiency Mode (EcoQoS)**, tách lõi CPU nền, nút **Dọn Standby RAM Cache**, và tự khôi phục toàn bộ cấu hình FPS/đồ họa/FFlags khi tắt chế độ.
 - **Auto-Relaunch & Watchdog 3 lớp**: Tự phát hiện crash, treo cửa sổ (freeze), hoặc mất kết nối (disconnect/kick) và tự mở lại tài khoản theo độ trễ thông minh.
 - **Game hot Roblox**: Khám phá 60+ game đang chơi nhiều, xu hướng, mới nổi có đầy đủ ảnh bìa, duyệt server công khai và đặt Place ID / link VIP Server hàng loạt.
-- **Tab riêng Săn Sea 3 (Blox Fruits — Full Moon, Race V4 & Leviathan)**: Trung tâm săn Sea 3 hợp lệ 100% qua Roblox Public API (`Place 7449423635`) với hẹn giờ chu kỳ Full Moon (`~10 phút/pha`), lọc server theo số chỗ trống (`Solo ≥1`, `Đội V4 ≥3`, `Đội Leviathan ≥5`), hop nhanh không trùng phòng (`roblox_hop_server` / `roblox_hop_squad` đưa cả đội vào chung 1 server), dán nhanh JobId từ Discord, tự kiểm tra trùng tộc Trial Race V4 (kèm lộ trình Draco Trial of Flames), và điều phối săn Leviathan 5 người (đếm cooldown 20 Sea Events, theo dõi hối lộ Spy 4 lần, chủ thuyền Beast Hunter & đích trả Tim Tiki/Hydra).
 - **Mixer & Tiện ích**: Chỉnh FPS Cap / FPS Lock Guard (hỗ trợ cả Global & VNG XML), đồ họa, FastFlags preset, Anti-AFK tự động, xếp lưới cửa sổ (Window Tiling), gửi ảnh theo dõi định kỳ qua Discord Webhook.
 - **Đồng đều tất cả tab hiển thị (Cày thuê) + Khóa trần CPU nền + GPU Saver**: Mọi tab đang hiện trên màn hình chia đều cụm lõi P+E Core, tắt EcoQoS (hết giật timer 15.6ms) và nhận trần Job CPU công bằng để giữ FPS mượt đồng đều giữa các tab; tab thu nhỏ/ẩn tự hạ về EcoQoS + E-Core + GPU ~0%, chống bão Page-Fault dưới khóa RAM 200–400 MB, và đồng hồ đo GPU thực đa adapter.
 - **Smart Multi-Screen Window Grid**: Hỗ trợ nhiều màn hình (`Tự động`, chọn từng màn kèm độ phân giải & DPI%, hoặc `Trải đều tất cả màn hình`), tự thích nghi màn hình dọc (Portrait), Ultrawide `21:9` / `32:9`, laptop `1366×768` và Mixed-DPI.
@@ -27,7 +26,7 @@
 
 ### 1. Bộ cài đặt Windows (Khuyên dùng — có Tự động cập nhật)
 1. Vào mục **[Releases](https://github.com/senzdadev/Frieren-Manager-Roblox/releases/latest)**.
-2. Tải tệp **`FrierenManager_1.0.6_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
+2. Tải tệp **`FrierenManager_1.0.4_x64-setup.exe`** và mở cài đặt (không cần quyền Administrator, tự tạo lối tắt trên Desktop & Start Menu).
 3. Từ các phiên bản sau, mở app và bấm **Cài đặt → Chung → Kiểm tra cập nhật** (hoặc chờ thông báo tự hiện) để nâng cấp ngay trong app.
 
 ### 2. Bản chạy ngay (Portable)

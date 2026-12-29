@@ -604,11 +604,6 @@ pub fn run() {
             commands::perf_set_ram_lock,
             commands::perf_clear_ram_cache,
             commands::roblox_relaunch,
-            commands::roblox_hop_server,
-            commands::roblox_hop_squad,
-            commands::roblox_resolve_user,
-            commands::roblox_follow_user,
-            commands::roblox_hop_target,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Frieren Manager");

@@ -47,14 +47,6 @@ pub struct ServerListResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ResolvedUser {
-    pub user_id: u64,
-    pub username: String,
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ResolvedTarget {
     pub place_id: String,
     pub server_link: String,
@@ -466,161 +458,24 @@ async fn place_to_universe(http: &Client, place_id: &str) -> Option<u64> {
     body.get("universeId")?.as_u64()
 }
 
-pub fn normalize_server_limit(limit: Option<u32>) -> u32 {
-    match limit.unwrap_or(100) {
-        0..=10 => 10,
-        11..=25 => 25,
-        26..=50 => 50,
-        _ => 100,
-    }
-}
-
-pub fn build_public_servers_url(
+pub async fn fetch_public_servers(
+    http: &Client,
     place_id: &str,
     cursor: Option<&str>,
-    sort_order: Option<&str>,
-    exclude_full: bool,
-    limit: u32,
-) -> Result<String, String> {
+) -> Result<ServerListResponse, String> {
     let clean_place = place_id.trim();
     if clean_place.is_empty() || !clean_place.chars().all(|c| c.is_ascii_digit()) {
         return Err("Place ID must be numeric".to_string());
     }
-    let order = match sort_order.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("desc") => "Desc",
-        _ => "Asc",
-    };
-    let clamped_limit = normalize_server_limit(Some(limit));
     let mut url = format!(
-        "https://games.roblox.com/v1/games/{clean_place}/servers/Public?sortOrder={order}&limit={clamped_limit}"
+        "https://games.roblox.com/v1/games/{clean_place}/servers/Public?sortOrder=Asc&limit=50"
     );
-    if exclude_full {
-        url.push_str("&excludeFullGames=true");
-    }
     if let Some(c) = cursor {
         if !c.trim().is_empty() {
             url.push_str("&cursor=");
             url.push_str(&urlencoding_simple(c.trim()));
         }
     }
-    Ok(url)
-}
-
-pub fn extract_job_id_from_text(input: &str) -> Option<String> {
-    let re = Regex::new(
-        r"(?i)\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
-    )
-    .ok()?;
-    re.captures(input)
-        .and_then(|caps| caps.get(1))
-        .map(|m| m.as_str().to_ascii_lowercase())
-}
-
-pub async fn resolve_user_identifier(http: &Client, input: &str) -> Result<ResolvedUser, String> {
-    let trimmed = input.trim().trim_start_matches('@');
-    if trimmed.is_empty() {
-        return Err("Hãy nhập Username hoặc UserId Roblox cần Follow.".to_string());
-    }
-
-    if trimmed.chars().all(|c| c.is_ascii_digit()) {
-        let uid: u64 = trimmed
-            .parse()
-            .map_err(|_| "UserId không hợp lệ.".to_string())?;
-        let url = format!("https://users.roblox.com/v1/users/{uid}");
-        if let Ok(resp) = http.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<Value>().await {
-                    let username = body
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(trimmed)
-                        .to_string();
-                    let display_name = body
-                        .get("displayName")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&username)
-                        .to_string();
-                    return Ok(ResolvedUser {
-                        user_id: uid,
-                        username,
-                        display_name,
-                    });
-                }
-            }
-        }
-        return Ok(ResolvedUser {
-            user_id: uid,
-            username: format!("User #{uid}"),
-            display_name: format!("User #{uid}"),
-        });
-    }
-
-    let payload = serde_json::json!({
-        "usernames": [trimmed],
-        "excludeBannedUsers": false
-    });
-    let resp = http
-        .post("https://users.roblox.com/v1/usernames/users")
-        .header("Content-Type", "application/json")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Không thể tra cứu username Roblox: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Roblox Users API trả lỗi HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Phản hồi Users API không hợp lệ: {e}"))?;
-    let first = body
-        .get("data")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first())
-        .ok_or_else(|| format!("Không tìm thấy tài khoản Roblox '{trimmed}'."))?;
-
-    let user_id = first
-        .get("id")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| format!("Không đọc được UserId cho '{trimmed}'."))?;
-    let username = first
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(trimmed)
-        .to_string();
-    let display_name = first
-        .get("displayName")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&username)
-        .to_string();
-
-    Ok(ResolvedUser {
-        user_id,
-        username,
-        display_name,
-    })
-}
-
-pub async fn fetch_public_servers(
-    http: &Client,
-    place_id: &str,
-    cursor: Option<&str>,
-    sort_order: Option<&str>,
-    exclude_full: Option<bool>,
-    limit: Option<u32>,
-) -> Result<ServerListResponse, String> {
-    let url = build_public_servers_url(
-        place_id,
-        cursor,
-        sort_order,
-        exclude_full.unwrap_or(true),
-        normalize_server_limit(limit),
-    )?;
 
     let resp = http
         .get(&url)
@@ -628,24 +483,10 @@ pub async fn fetch_public_servers(
         .await
         .map_err(|e| format!("Failed to fetch public servers: {e}"))?;
 
-    let status = resp.status();
-    if status.as_u16() == 429 {
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(12)
-            .clamp(5, 60);
-        return Err(format!(
-            "Roblox API đang giới hạn tốc độ (HTTP 429). Vui lòng đợi {retry_after} giây rồi tải lại."
-        ));
-    }
-
-    if !status.is_success() {
+    if !resp.status().is_success() {
         return Err(format!(
             "Roblox servers API returned HTTP {}",
-            status.as_u16()
+            resp.status().as_u16()
         ));
     }
 
@@ -696,17 +537,14 @@ pub async fn fetch_games_charts(
     if !q.is_empty() {
         if q.chars().all(|c| c.is_ascii_digit()) {
             if let Some(uid) = place_to_universe(http, q).await {
-                let mut live = fetch_games_by_universes(http, &[uid]).await;
+                let live = fetch_games_by_universes(http, &[uid]).await;
                 if !live.is_empty() {
-                    // Keep exact queried subplace ID (e.g. Blox Fruits Sea 3: 7449423635) instead of reverting to rootPlaceId
-                    live[0].place_id = q.to_string();
                     return live;
                 }
-                if let Some(mut curated) = offline_curated_fallback()
+                if let Some(curated) = offline_curated_fallback()
                     .into_iter()
                     .find(|g| g.universe_id == uid || g.place_id == q)
                 {
-                    curated.place_id = q.to_string();
                     let mut one = vec![curated];
                     hydrate_thumbnails(http, &mut one).await;
                     return one;
@@ -1399,38 +1237,5 @@ mod tests {
         let r2 = parse_share_link_response(&exp);
         assert_eq!(r2.place_id, "4924922222");
         assert_eq!(r2.job_id.as_deref(), Some("job-uuid-42"));
-    }
-
-    #[test]
-    fn builds_public_servers_url_with_clamped_params() {
-        let u1 = build_public_servers_url("7449423635", None, Some("Desc"), true, 999).unwrap();
-        assert_eq!(
-            u1,
-            "https://games.roblox.com/v1/games/7449423635/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true"
-        );
-
-        let u2 = build_public_servers_url("7449423635", Some("abc+1="), Some("asc"), false, 20).unwrap();
-        assert_eq!(
-            u2,
-            "https://games.roblox.com/v1/games/7449423635/servers/Public?sortOrder=Asc&limit=25&cursor=abc%2B1%3D"
-        );
-
-        assert!(build_public_servers_url("not-a-number", None, None, true, 50).is_err());
-    }
-
-    #[test]
-    fn extracts_job_id_uuid_from_raw_and_discord_text() {
-        assert_eq!(
-            extract_job_id_from_text("7B92C4E1-81A0-4F2D-9B34-10FA882E1101").as_deref(),
-            Some("7b92c4e1-81a0-4f2d-9b34-10fa882e1101")
-        );
-        assert_eq!(
-            extract_job_id_from_text(
-                "🌕 Full Moon Sea 3! Players: 9/12 | JobId: `12f29de5-8736-4214-91ef-37bba337d978` join fast!"
-            )
-            .as_deref(),
-            Some("12f29de5-8736-4214-91ef-37bba337d978")
-        );
-        assert_eq!(extract_job_id_from_text("no uuid here 12345"), None);
     }
 }

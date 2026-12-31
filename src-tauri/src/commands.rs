@@ -1674,8 +1674,26 @@ pub async fn auth_quick_login_cancel(
 pub async fn auth_browser_login_start(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    prefill_username: Option<String>,
+    prefill_password: Option<String>,
+    window_title: Option<String>,
+    place_id: Option<String>,
+    server_link: Option<String>,
+    note: Option<String>,
 ) -> Result<BrowserLoginStartResponse, String> {
-    auth::browser_login_start(app, Arc::clone(&*state)).await
+    auth::browser_login_start(
+        app,
+        Arc::clone(&*state),
+        auth::BrowserLoginOptions {
+            prefill_username,
+            prefill_password,
+            window_title,
+            place_id,
+            server_link,
+            note,
+        },
+    )
+    .await
 }
 
 #[tauri::command]

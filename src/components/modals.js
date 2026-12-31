@@ -242,9 +242,51 @@ function previewBulkCookies(rawText) {
   return { count: seen.size, duplicates };
 }
 
-// ---------- Add Account Modal (4 Tabs: Browser Login, Quick Code/QR, Cookie, Bulk Import) ----------
+function parseBulkCredentials(rawText) {
+  const text = String(rawText || '').replace(/[\uFEFF\u200B-\u200D\u2060]/g, '');
+  const items = [];
+  const seen = new Set();
+  let duplicates = 0;
+  let invalid = 0;
+  let hasCookies = false;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    const warnIdx = line.indexOf('_|WARNING:');
+    if (warnIdx >= 0) {
+      hasCookies = true;
+      line = line.slice(0, warnIdx).replace(/[:|\t;,\s]+$/, '').trim();
+      if (!line) continue;
+    }
+    let sepIdx = line.indexOf(':');
+    if (sepIdx <= 0) sepIdx = line.indexOf('|');
+    if (sepIdx <= 0) sepIdx = line.indexOf('\t');
+    if (sepIdx <= 0 || sepIdx >= line.length - 1) {
+      invalid += 1;
+      continue;
+    }
+    const username = line.slice(0, sepIdx).trim();
+    const password = line.slice(sepIdx + 1).trim();
+    if (!username || !password) {
+      invalid += 1;
+      continue;
+    }
+    const key = username.toLowerCase();
+    if (seen.has(key)) {
+      duplicates += 1;
+      continue;
+    }
+    seen.add(key);
+    items.push({ username, password, status: 'pending', savedAs: '', error: '' });
+  }
+
+  return { items, duplicates, invalid, hasCookies };
+}
+
+// ---------- Add Account Modal (5 Tabs: Browser, Quick Code/QR, Cookie, Bulk Cookie, Bulk TK:MK) ----------
 export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {}) {
-  const validModes = new Set(['browser', 'quick', 'single', 'bulk']);
+  const validModes = new Set(['browser', 'quick', 'single', 'bulk', 'creds']);
   let mode = validModes.has(initialMode) ? initialMode : 'browser';
   let quickSession = null; // { code, privateKey, qrDataUrl, expirationTime, confirmUrl }
   let quickPollTimer = null;
@@ -254,6 +296,18 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
   let unlistenBrowser = null;
   let unlistenBulkProgress = null;
   let closed = false;
+
+  // Bulk TK:MK login queue state (passwords stay in RAM only & wiped immediately after each acc)
+  let credQueue = [];
+  let credIndex = -1;
+  let credQueueRunning = false;
+  let credQueueStopping = false;
+  let activeCredLabel = '';
+  let credTarget = { placeId: '', serverLink: '', note: '' };
+
+  const wipeCredPasswords = () => {
+    for (const item of credQueue) item.password = '';
+  };
 
   const stopQuickTimers = (cancelRemote = false) => {
     clearInterval(quickPollTimer);
@@ -270,6 +324,9 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
 
   const cleanupAll = () => {
     closed = true;
+    credQueueStopping = true;
+    credQueueRunning = false;
+    wipeCredPasswords();
     stopQuickTimers(true);
     if (unlistenBrowser) {
       try { unlistenBrowser(); } catch {}
@@ -279,8 +336,9 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
       try { unlistenBulkProgress(); } catch {}
       unlistenBulkProgress = null;
     }
-    if (browserActive) {
+    if (browserActive || activeCredLabel) {
       browserActive = false;
+      activeCredLabel = '';
       invoke('auth_browser_login_cancel').catch(() => {});
     }
   };
@@ -304,6 +362,9 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
       </button>
       <button type="button" class="seg-btn" data-add-mode="bulk">
         ${icon('upload', 14)} ${escapeHtml(t('modals.tabBulk'))}
+      </button>
+      <button type="button" class="seg-btn" data-add-mode="creds">
+        ${icon('lock', 14)} ${escapeHtml(t('modals.tabCreds'))}
       </button>
     </div>
 
@@ -421,6 +482,53 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
       <div id="bulk-result-box" class="bulk-result-box hidden"></div>
     </div>
 
+    <!-- Tab 5: Bulk TK:MK Official Login Queue -->
+    <div id="add-creds-pane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="form-group">
+        <div class="bulk-tools-row">
+          <label class="form-label" for="creds-list-input" style="margin:0;">${escapeHtml(t('modals.credsLabel'))}</label>
+          <span class="badge mono" id="creds-detected-badge">0 acc</span>
+        </div>
+        <div class="bulk-tools-actions">
+          <input type="file" id="creds-file-input" accept=".txt,.csv,.log" class="hidden" />
+          <button type="button" class="btn btn-xs btn-soft" id="btn-creds-load-file">
+            ${icon('upload', 12)} <span>${escapeHtml(t('modals.credsLoadFile'))}</span>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-creds-paste">
+            ${icon('copy', 12)} <span>${escapeHtml(t('modals.bulkPasteBtn'))}</span>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-creds-clear">
+            ${icon('trash', 12)} <span>${escapeHtml(t('modals.bulkClearBtn'))}</span>
+          </button>
+        </div>
+        <textarea id="creds-list-input" class="textarea mono" rows="5" placeholder="${escapeHtml(t('modals.credsPlaceholder'))}"></textarea>
+        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">
+          ${escapeHtml(t('modals.credsFormatHint'))}
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="creds-place-input">${escapeHtml(t('modals.placeLabel'))}</label>
+          <input id="creds-place-input" class="input mono" placeholder="2753915549" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="creds-note-input">${escapeHtml(t('modals.noteLabel'))}</label>
+          <input id="creds-note-input" class="input" placeholder="${escapeHtml(t('modals.notePlaceholder'))}" />
+        </div>
+      </div>
+      <div id="creds-queue-box" class="creds-queue-box hidden">
+        <div class="creds-queue-head">
+          <span id="creds-queue-summary" style="font-size:12px;font-weight:600;color:var(--accent);"></span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs btn-soft" id="btn-creds-skip">${escapeHtml(t('modals.credsSkipBtn'))}</button>
+            <button type="button" class="btn btn-xs btn-danger" id="btn-creds-stop">${escapeHtml(t('modals.credsStopBtn'))}</button>
+          </div>
+        </div>
+        <div class="bulk-progress-track"><div class="bulk-progress-fill" id="creds-progress-fill" style="width:0%"></div></div>
+        <div id="creds-queue-list" class="creds-queue-list"></div>
+      </div>
+    </div>
+
     <div class="safety-banner">
       <span style="color:var(--gold);flex-shrink:0;margin-top:2px;">${icon('lock', 16)}</span>
       <div>
@@ -519,11 +627,20 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
         host.querySelector('#add-quick-pane')?.classList.toggle('hidden', mode !== 'quick');
         host.querySelector('#add-single-pane')?.classList.toggle('hidden', mode !== 'single');
         host.querySelector('#add-bulk-pane')?.classList.toggle('hidden', mode !== 'bulk');
+        host.querySelector('#add-creds-pane')?.classList.toggle('hidden', mode !== 'creds');
         const submitBtn = host.querySelector('#add-acc-submit');
         if (submitBtn) {
           submitBtn.classList.toggle('hidden', mode === 'browser' || mode === 'quick');
+          submitBtn.disabled = mode === 'creds' && credQueueRunning;
           const subLabel = submitBtn.querySelector('span');
-          if (subLabel) subLabel.textContent = mode === 'single' ? t('modals.addSubmit') : t('modals.bulkSubmit');
+          if (subLabel) {
+            subLabel.textContent =
+              mode === 'single'
+                ? t('modals.addSubmit')
+                : mode === 'bulk'
+                ? t('modals.bulkSubmit')
+                : t('modals.credsSubmit');
+          }
         }
         if (mode === 'quick' && !quickSession) {
           startQuickLogin();
@@ -640,6 +757,186 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
         }
       });
 
+      // Bulk TK:MK queue wiring
+      const credsInput = host.querySelector('#creds-list-input');
+      const credsBadge = host.querySelector('#creds-detected-badge');
+      const credsFileInput = host.querySelector('#creds-file-input');
+      const credsQueueBox = host.querySelector('#creds-queue-box');
+      const credsQueueSummary = host.querySelector('#creds-queue-summary');
+      const credsProgressFill = host.querySelector('#creds-progress-fill');
+      const credsQueueList = host.querySelector('#creds-queue-list');
+      const credsSkipBtn = host.querySelector('#btn-creds-skip');
+      const credsStopBtn = host.querySelector('#btn-creds-stop');
+
+      const refreshCredsBadge = () => {
+        const { items, duplicates } = parseBulkCredentials(credsInput?.value || '');
+        if (credsBadge) {
+          credsBadge.textContent = duplicates > 0
+            ? t('modals.credsDetectedDups', { count: items.length, dups: duplicates })
+            : t('modals.credsDetected', { count: items.length });
+          credsBadge.classList.toggle('badge-accent', items.length > 0);
+        }
+      };
+
+      const renderCredQueue = () => {
+        if (!credsQueueBox || !credsQueueList) return;
+        credsQueueBox.classList.remove('hidden');
+        const total = Math.max(1, credQueue.length);
+        const doneCount = credQueue.filter((c) => c.status === 'done').length;
+        const skippedCount = credQueue.filter((c) => c.status === 'skipped').length;
+        const errCount = credQueue.filter((c) => c.status === 'error').length;
+        const processed = doneCount + skippedCount + errCount;
+        const pct = Math.round((processed / total) * 100);
+        if (credsProgressFill) credsProgressFill.style.width = `${pct}%`;
+        if (credsQueueSummary) {
+          credsQueueSummary.textContent = credQueueRunning
+            ? `${processed}/${credQueue.length} · +${doneCount} OK${skippedCount ? ` · ${skippedCount} bỏ qua` : ''}${errCount ? ` · ${errCount} lỗi` : ''}`
+            : t('modals.credsFinished', { ok: doneCount, skip: skippedCount, err: errCount });
+        }
+        if (credsSkipBtn) credsSkipBtn.disabled = !credQueueRunning;
+        if (credsStopBtn) credsStopBtn.disabled = !credQueueRunning;
+
+        credsQueueList.innerHTML = credQueue
+          .map((item, idx) => {
+            let badgeCls = '';
+            let label = t('modals.credsStatusPending');
+            if (item.status === 'active') {
+              badgeCls = 'badge-accent';
+              label = t('modals.credsStatusActive');
+            } else if (item.status === 'done') {
+              badgeCls = 'badge-running';
+              label = t('modals.credsStatusDone', { user: item.savedAs || item.username });
+            } else if (item.status === 'skipped') {
+              badgeCls = 'badge-warning';
+              label = t('modals.credsStatusSkipped');
+            } else if (item.status === 'error') {
+              badgeCls = 'badge-danger';
+              label = item.error || t('modals.credsStatusError');
+            }
+            return `
+              <div class="creds-queue-row ${item.status === 'active' ? 'is-active' : ''}">
+                <span class="mono" style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">#${idx + 1} ${escapeHtml(item.username)}</span>
+                <span class="badge ${badgeCls}" style="font-size:10.5px;flex-shrink:0;">${escapeHtml(label)}</span>
+              </div>
+            `;
+          })
+          .join('');
+      };
+
+      const finishCredQueue = () => {
+        credQueueRunning = false;
+        activeCredLabel = '';
+        wipeCredPasswords();
+        if (credsInput) credsInput.disabled = false;
+        const submitBtn = host.querySelector('#add-acc-submit');
+        if (submitBtn && mode === 'creds') submitBtn.disabled = false;
+        renderCredQueue();
+        const okCount = credQueue.filter((c) => c.status === 'done').length;
+        const skipCount = credQueue.filter((c) => c.status === 'skipped').length;
+        const errCount = credQueue.filter((c) => c.status === 'error').length;
+        showToast({
+          kind: errCount ? 'warning' : okCount ? 'success' : 'info',
+          title: t('modals.tabCreds'),
+          message: t('modals.credsFinished', { ok: okCount, skip: skipCount, err: errCount }),
+        });
+      };
+
+      const launchNextCredItem = async () => {
+        if (closed || credQueueStopping) {
+          finishCredQueue();
+          return;
+        }
+        const nextIdx = credQueue.findIndex((c) => c.status === 'pending');
+        if (nextIdx === -1) {
+          finishCredQueue();
+          return;
+        }
+        credIndex = nextIdx;
+        const cur = credQueue[credIndex];
+        cur.status = 'active';
+        renderCredQueue();
+
+        try {
+          const res = await invoke('auth_browser_login_start', {
+            prefillUsername: cur.username,
+            prefillPassword: cur.password,
+            windowTitle: `Frieren Manager — (${credIndex + 1}/${credQueue.length}) ${cur.username}`,
+            placeId: credTarget.placeId || null,
+            serverLink: credTarget.serverLink || null,
+            note: credTarget.note || null,
+          });
+          activeCredLabel = res?.label || `cred-${credIndex}`;
+        } catch (err) {
+          cur.password = '';
+          cur.status = 'error';
+          cur.error = String(err?.message || err);
+          renderCredQueue();
+          setTimeout(() => launchNextCredItem(), 250);
+        }
+      };
+
+      credsInput?.addEventListener('input', refreshCredsBadge);
+      host.querySelector('#btn-creds-load-file')?.addEventListener('click', () => credsFileInput?.click());
+      credsFileInput?.addEventListener('change', async (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file || !credsInput) return;
+        try {
+          const text = await file.text();
+          credsInput.value = credsInput.value.trim() ? `${credsInput.value.trim()}\n${text}` : text;
+          refreshCredsBadge();
+          showToast({ kind: 'info', title: file.name, message: credsBadge?.textContent || '' });
+        } catch (err) {
+          showToast({ kind: 'error', title: t('modals.credsLoadFile'), message: String(err?.message || err) });
+        } finally {
+          credsFileInput.value = '';
+        }
+      });
+      host.querySelector('#btn-creds-paste')?.addEventListener('click', async () => {
+        try {
+          const clip = await navigator.clipboard?.readText();
+          if (clip && credsInput) {
+            credsInput.value = credsInput.value.trim() ? `${credsInput.value.trim()}\n${clip}` : clip;
+            refreshCredsBadge();
+          }
+        } catch {
+          showToast({ kind: 'warning', title: t('modals.bulkPasteBtn'), message: 'Ctrl+V vào ô danh sách để dán.' });
+        }
+      });
+      host.querySelector('#btn-creds-clear')?.addEventListener('click', () => {
+        if (credQueueRunning) return;
+        if (credsInput) credsInput.value = '';
+        credQueue = [];
+        credsQueueBox?.classList.add('hidden');
+        refreshCredsBadge();
+      });
+
+      credsSkipBtn?.addEventListener('click', async () => {
+        if (!credQueueRunning || credIndex < 0) return;
+        const cur = credQueue[credIndex];
+        if (cur && cur.status === 'active') {
+          cur.password = '';
+          cur.status = 'skipped';
+        }
+        activeCredLabel = '';
+        await invoke('auth_browser_login_cancel').catch(() => {});
+        renderCredQueue();
+        setTimeout(() => launchNextCredItem(), 250);
+      });
+
+      credsStopBtn?.addEventListener('click', async () => {
+        if (!credQueueRunning) return;
+        credQueueStopping = true;
+        activeCredLabel = '';
+        for (const item of credQueue) {
+          if (item.status === 'active' || item.status === 'pending') {
+            item.status = 'skipped';
+          }
+          item.password = '';
+        }
+        await invoke('auth_browser_login_cancel').catch(() => {});
+        finishCredQueue();
+      });
+
       // Browser Login wiring
       const startBtn = host.querySelector('#btn-browser-login-start');
       const cancelBtn = host.querySelector('#btn-browser-login-cancel');
@@ -647,7 +944,33 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
       const statusText = host.querySelector('#browser-login-status-text');
 
       listen('browser-login-status', async (payload) => {
-        if (!payload) return;
+        if (!payload || closed) return;
+
+        // Route events to active Bulk TK:MK queue when running
+        if (credQueueRunning) {
+          if (payload.label && activeCredLabel && payload.label !== activeCredLabel) return;
+          const cur = credQueue[credIndex];
+          if (!cur || cur.status !== 'active') return;
+          if (payload.status === 'open') return;
+          cur.password = '';
+          activeCredLabel = '';
+          if (payload.status === 'success' && payload.account) {
+            cur.status = 'done';
+            cur.savedAs = payload.account.username;
+            state.accounts = await invoke('accounts_load');
+            notify('accounts');
+            onSuccess?.(payload.account);
+          } else if (payload.status === 'cancelled') {
+            cur.status = 'skipped';
+          } else if (payload.status === 'error') {
+            cur.status = 'error';
+            cur.error = payload.message || t('modals.credsStatusError');
+          }
+          renderCredQueue();
+          setTimeout(() => launchNextCredItem(), 350);
+          return;
+        }
+
         if (payload.status === 'open') {
           browserActive = true;
           statusRow?.classList.remove('hidden');
@@ -751,7 +1074,7 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
             showToast({ kind: 'success', title: t('modals.addTitle'), message: `@${acc.username}` });
             closeModal();
             onSuccess?.(acc);
-          } else {
+          } else if (mode === 'bulk') {
             const cookiesText = bulkInput?.value.trim() || '';
             const rawTarget = host.querySelector('#bulk-place-input')?.value.trim() || '';
             const note = host.querySelector('#bulk-note-input')?.value.trim() || '';
@@ -802,11 +1125,31 @@ export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {})
                 </div>
               `;
             }
+          } else if (mode === 'creds') {
+            const raw = credsInput?.value.trim() || '';
+            const { items } = parseBulkCredentials(raw);
+            if (!items.length) throw new Error('Vui lòng nhập ít nhất 1 dòng theo định dạng tài_khoản:mật_khẩu');
+
+            const rawTarget = host.querySelector('#creds-place-input')?.value.trim() || '';
+            const note = host.querySelector('#creds-note-input')?.value.trim() || '';
+            const { placeId, serverLink } = await resolveTargetSafe(rawTarget, invoke, () => {
+              showToast({ kind: 'warning', title: t('modals.tabCreds'), message: t('accounts.targetFallbackWarn') });
+            });
+
+            credQueue = items;
+            credIndex = -1;
+            credQueueRunning = true;
+            credQueueStopping = false;
+            credTarget = { placeId, serverLink, note };
+            if (credsInput) credsInput.disabled = true;
+            renderCredQueue();
+            await launchNextCredItem();
+            return;
           }
         } catch (err) {
           showToast({ kind: 'error', title: t('modals.addTitle'), message: String(err?.message || err) });
         } finally {
-          btn.disabled = false;
+          btn.disabled = mode === 'creds' && credQueueRunning;
         }
       });
     },

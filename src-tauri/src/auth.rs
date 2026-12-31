@@ -48,6 +48,69 @@ pub struct QuickLoginPollResponse {
 #[serde(rename_all = "camelCase")]
 pub struct BrowserLoginStartResponse {
     pub started: bool,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BrowserLoginOptions {
+    pub prefill_username: Option<String>,
+    pub prefill_password: Option<String>,
+    pub window_title: Option<String>,
+    pub place_id: Option<String>,
+    pub server_link: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Generates a minimal, host-restricted initialization script for Roblox's official visible
+/// login page (`/login`) that pre-fills the user's username and password into React inputs
+/// and focuses the Login button so the user can complete sign-in (and any FunCaptcha/2FA)
+/// directly in the visible Roblox window. Clears credential strings immediately after filling.
+pub fn build_login_prefill_script(username: &str, password: &str) -> String {
+    let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
+    let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function() {{
+  try {{
+    var host = (location.hostname || '').toLowerCase();
+    var path = (location.pathname || '').toLowerCase();
+    if (!(host === 'www.roblox.com' || host === 'roblox.com') || !path.startsWith('/login')) return;
+    var u = {u_json};
+    var p = {p_json};
+    if (!u || !p) return;
+    var filled = false;
+    var attempts = 0;
+    function setReactVal(el, val) {{
+      var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+      var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+      if (setter && setter.set) setter.set.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    }}
+    var iv = setInterval(function() {{
+      attempts++;
+      if (filled || attempts > 80) {{
+        clearInterval(iv);
+        u = '';
+        p = '';
+        return;
+      }}
+      var uEl = document.querySelector('#login-username, input[name="username"], input[autocomplete="username"]');
+      var pEl = document.querySelector('#login-password, input[name="password"], input[type="password"]');
+      if (uEl && pEl) {{
+        setReactVal(uEl, u);
+        setReactVal(pEl, p);
+        filled = true;
+        u = '';
+        p = '';
+        clearInterval(iv);
+        var btn = document.querySelector('#login-button, button[type="submit"]');
+        if (btn && typeof btn.focus === 'function') btn.focus();
+      }}
+    }}, 150);
+  }} catch (_) {{}}
+}})();"#
+    )
 }
 
 async fn post_with_csrf(
@@ -144,11 +207,35 @@ pub async fn upsert_account_from_cookie(
     raw_cookie: &str,
     source_label: &str,
 ) -> Result<AccountPublic, String> {
+    upsert_account_from_cookie_with_meta(state, raw_cookie, source_label, None, None, None).await
+}
+
+pub async fn upsert_account_from_cookie_with_meta(
+    state: &Arc<AppState>,
+    raw_cookie: &str,
+    source_label: &str,
+    place_id: Option<String>,
+    server_link: Option<String>,
+    note: Option<String>,
+) -> Result<AccountPublic, String> {
     if state.vault.read().locked {
         return Err("Vault is locked — unlock Frieren Manager first".to_string());
     }
     let clean = roblox_api::clean_cookie(raw_cookie);
     let validated = roblox_api::validate_cookie(&state.http, &clean).await?;
+
+    let mut eff_place = place_id.unwrap_or_default().trim().to_string();
+    let mut eff_link = server_link.unwrap_or_default().trim().to_string();
+    if !eff_place.is_empty() && !eff_place.chars().all(|c| c.is_ascii_digit()) {
+        let parsed = roblox_api::parse_target_input(&eff_place);
+        eff_place = parsed.place_id;
+        if eff_link.is_empty() {
+            eff_link = parsed.server_link;
+        }
+    } else if eff_place.is_empty() && !eff_link.is_empty() {
+        eff_place = roblox_api::parse_target_input(&eff_link).place_id;
+    }
+    let eff_note = note.unwrap_or_default().trim().to_string();
 
     let pub_acc = {
         let mut accounts = state.accounts.write();
@@ -157,6 +244,15 @@ pub async fn upsert_account_from_cookie(
             existing.display_name = validated.display_name.clone();
             existing.avatar_url = validated.avatar_url.clone();
             existing.cookie = clean;
+            if !eff_place.is_empty() {
+                existing.place_id = eff_place;
+            }
+            if !eff_link.is_empty() {
+                existing.server_link = eff_link;
+            }
+            if !eff_note.is_empty() {
+                existing.note = eff_note;
+            }
             AccountPublic::from(&*existing)
         } else {
             let acc = StoredAccount {
@@ -166,10 +262,10 @@ pub async fn upsert_account_from_cookie(
                 display_name: validated.display_name.clone(),
                 avatar_url: validated.avatar_url.clone(),
                 cookie: clean,
-                place_id: String::new(),
-                server_link: String::new(),
+                place_id: eff_place,
+                server_link: eff_link,
                 job_id: String::new(),
-                note: String::new(),
+                note: eff_note,
                 fps_cap: None,
                 graphics_level: None,
                 window_mode: "normal".to_string(),
@@ -365,6 +461,7 @@ fn next_login_window_label(state: &AppState) -> String {
 pub async fn browser_login_start(
     app: AppHandle,
     state: Arc<AppState>,
+    opts: BrowserLoginOptions,
 ) -> Result<BrowserLoginStartResponse, String> {
     if state.vault.read().locked {
         return Err("Vault is locked — unlock Frieren Manager first".to_string());
@@ -396,15 +493,36 @@ pub async fn browser_login_start(
         .parse()
         .map_err(|e| format!("Invalid login URL: {e}"))?;
 
+    let title = opts
+        .window_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Frieren Manager — Đăng nhập Roblox")
+        .to_string();
+
     // Running build() inside an async command avoids Windows main-thread WebView2 deadlock,
     // and incognito(true) isolates cookies cleanly without spinning up a conflicting UserDataFolder.
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(login_url))
-        .title("Frieren Manager — Đăng nhập Roblox")
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(login_url))
+        .title(&title)
         .inner_size(520.0, 680.0)
         .min_inner_size(420.0, 540.0)
         .maximized(false)
         .center()
-        .incognito(true)
+        .incognito(true);
+
+    let is_cred_prefill = match (
+        opts.prefill_username.as_deref().map(str::trim),
+        opts.prefill_password.as_deref(),
+    ) {
+        (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => {
+            builder = builder.initialization_script(&build_login_prefill_script(u, p));
+            true
+        }
+        _ => false,
+    };
+
+    let win = builder
         .build()
         .map_err(|e| format!("Failed to open Roblox login window: {e}"))?;
 
@@ -413,16 +531,39 @@ pub async fn browser_login_start(
     let _ = win.center();
     let _ = win.set_focus();
 
-    let _ = app.emit("browser-login-status", json!({ "status": "open" }));
+    let _ = app.emit(
+        "browser-login-status",
+        json!({ "status": "open", "label": label }),
+    );
 
     let app_clone = app.clone();
     let st = Arc::clone(&state);
     let poll_label = label.clone();
+    let place_id = opts.place_id;
+    let server_link = opts.server_link;
+    let note = opts.note;
+    let source_label = if is_cred_prefill {
+        "TK:MK Login Queue"
+    } else {
+        "Browser Login"
+    };
     tauri::async_runtime::spawn(async move {
-        poll_browser_login_cookie(app_clone, st, poll_label).await;
+        poll_browser_login_cookie(
+            app_clone,
+            st,
+            poll_label,
+            source_label,
+            place_id,
+            server_link,
+            note,
+        )
+        .await;
     });
 
-    Ok(BrowserLoginStartResponse { started: true })
+    Ok(BrowserLoginStartResponse {
+        started: true,
+        label,
+    })
 }
 
 pub fn browser_login_cancel(app: &AppHandle, state: &Arc<AppState>) {
@@ -433,7 +574,15 @@ pub fn browser_login_cancel(app: &AppHandle, state: &Arc<AppState>) {
     close_login_window(app, LOGIN_WINDOW_LABEL);
 }
 
-async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>, label: String) {
+async fn poll_browser_login_cookie(
+    app: AppHandle,
+    state: Arc<AppState>,
+    label: String,
+    source_label: &'static str,
+    place_id: Option<String>,
+    server_link: Option<String>,
+    note: Option<String>,
+) {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
 
     loop {
@@ -456,7 +605,10 @@ async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>, label: 
             if active.as_deref() == Some(label.as_str()) {
                 *active = None;
             }
-            let _ = app.emit("browser-login-status", json!({ "status": "cancelled" }));
+            let _ = app.emit(
+                "browser-login-status",
+                json!({ "status": "cancelled", "label": label }),
+            );
             return;
         }
 
@@ -465,7 +617,10 @@ async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>, label: 
             if active.as_deref() == Some(label.as_str()) {
                 *active = None;
             }
-            let _ = app.emit("browser-login-status", json!({ "status": "cancelled" }));
+            let _ = app.emit(
+                "browser-login-status",
+                json!({ "status": "cancelled", "label": label }),
+            );
             return;
         };
 
@@ -536,17 +691,26 @@ async fn poll_browser_login_cookie(app: AppHandle, state: Arc<AppState>, label: 
                     *active = None;
                 }
             }
-            match upsert_account_from_cookie(&state, &cookie, "Browser Login").await {
+            match upsert_account_from_cookie_with_meta(
+                &state,
+                &cookie,
+                source_label,
+                place_id,
+                server_link,
+                note,
+            )
+            .await
+            {
                 Ok(acc) => {
                     let _ = app.emit(
                         "browser-login-status",
-                        json!({ "status": "success", "account": acc }),
+                        json!({ "status": "success", "label": label, "account": acc }),
                     );
                 }
                 Err(err) => {
                     let _ = app.emit(
                         "browser-login-status",
-                        json!({ "status": "error", "message": err }),
+                        json!({ "status": "error", "label": label, "message": err }),
                     );
                 }
             }
@@ -606,5 +770,16 @@ mod tests {
         assert_eq!(next_login_window_label(&state), "roblox-login-1");
         assert_eq!(next_login_window_label(&state), "roblox-login-2");
         assert_eq!(next_login_window_label(&state), "roblox-login-3");
+    }
+
+    #[test]
+    fn builds_safe_login_prefill_script_escaping_special_chars() {
+        let script = build_login_prefill_script("my_user", "p\"a's\\s:123\n");
+        assert!(script.contains("host === 'www.roblox.com'"));
+        assert!(script.contains("path.startsWith('/login')"));
+        assert!(script.contains(r#"var u = "my_user";"#));
+        assert!(script.contains(r#"var p = "p\"a's\\s:123\n";"#));
+        assert!(script.contains("u = '';"));
+        assert!(script.contains("p = '';"));
     }
 }

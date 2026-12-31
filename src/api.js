@@ -806,16 +806,36 @@ async function mockInvoke(cmd, args = {}) {
       return null;
 
     case 'auth_browser_login_start': {
-      emitMock('browser-login-status', { status: 'open' });
+      clearTimeout(mockDB._browserTimer);
+      mockDB._browserSeq = (mockDB._browserSeq || 0) + 1;
+      const label = `roblox-login-${mockDB._browserSeq}`;
+      const prefillUser = String(args.prefillUsername || '').trim();
+      emitMock('browser-login-status', { status: 'open', label });
       mockDB._browserTimer = setTimeout(async () => {
-        const acc = await mockInvoke('accounts_add', { cookie: 'demo-browser-login-' + Date.now(), placeId: '', serverLink: '', note: 'Browser Login' });
-        emitMock('browser-login-status', { status: 'success', account: acc });
-      }, 2400);
-      return { started: true };
+        const cookieVal = `_|WARNING:-DEMO-BROWSER-${prefillUser || 'USER'}-${Date.now()}`;
+        const acc = await mockInvoke('accounts_add', {
+          cookie: cookieVal,
+          placeId: args.placeId || '',
+          serverLink: args.serverLink || '',
+          note: args.note || (prefillUser ? 'TK:MK Queue' : 'Browser Login'),
+        });
+        if (prefillUser) {
+          acc.username = prefillUser;
+          acc.displayName = prefillUser;
+          const slot = mockDB.accounts.find((a) => a.id === acc.id);
+          if (slot) {
+            slot.username = prefillUser;
+            slot.displayName = prefillUser;
+          }
+        }
+        emitMock('browser-login-status', { status: 'success', label, account: acc });
+      }, prefillUser ? 400 : 2400);
+      return { started: true, label };
     }
     case 'auth_browser_login_cancel': {
       clearTimeout(mockDB._browserTimer);
-      emitMock('browser-login-status', { status: 'cancelled' });
+      const label = `roblox-login-${mockDB._browserSeq || 1}`;
+      emitMock('browser-login-status', { status: 'cancelled', label });
       return null;
     }
 

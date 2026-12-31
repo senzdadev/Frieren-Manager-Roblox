@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use regex::Regex;
+use reqwest::header::HeaderValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,15 +66,226 @@ pub struct ParsedTarget {
     pub job_id: Option<String>,
 }
 
+fn strip_invisible_chars(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| !matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{00A0}'))
+        .collect()
+}
+
+fn extract_cookie_from_json(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('[') || trimmed.starts_with('{')) {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    fn visit(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Array(arr) => {
+                for item in arr {
+                    visit(item, out);
+                }
+            }
+            Value::Object(map) => {
+                let is_roblo = map
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.trim().eq_ignore_ascii_case(".ROBLOSECURITY"))
+                    .unwrap_or(false);
+                if is_roblo {
+                    if let Some(val_str) = map.get("value").and_then(|x| x.as_str()) {
+                        let c = clean_cookie_token(val_str);
+                        if !c.is_empty() {
+                            out.push(c);
+                        }
+                    }
+                    return;
+                }
+                if let Some(val_str) = map.get(".ROBLOSECURITY").and_then(|x| x.as_str()) {
+                    let c = clean_cookie_token(val_str);
+                    if !c.is_empty() {
+                        out.push(c);
+                    }
+                }
+                for child in map.values() {
+                    if child.is_array() || child.is_object() {
+                        visit(child, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(&val, &mut out);
+    out
+}
+
+fn is_wrapped_cookie_continuation(line: &str) -> bool {
+    let t = line
+        .trim()
+        .trim_end_matches([';', '"', '\'', '`', ',', '}', ']', '\u{201C}', '\u{201D}']);
+    !t.is_empty()
+        && !t.contains("_|WARNING:")
+        && !t.to_ascii_lowercase().contains(".roblosecurity=")
+        && t.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'|' | b'-' | b'.' | b'+' | b'/' | b'=' | b'!')
+        })
+}
+
+fn clean_cookie_token(raw: &str) -> String {
+    let stripped = strip_invisible_chars(raw);
+    let mut s = stripped.trim().to_string();
+    if s.is_empty() {
+        return String::new();
+    }
+
+    let mut has_marker = false;
+    // 1. Prefer slicing directly from Roblox's standard `_|WARNING:` marker (handles `user:pass:cookie`,
+    //    `user|pass|cookie`, `Cookie: ...; .ROBLOSECURITY=...`, Discord notes, etc.)
+    if let Some(pos) = s.find("_|WARNING:") {
+        has_marker = true;
+        let after = &s[pos..];
+        // Stop before a second cookie if multiple were pasted into a single box
+        let single = if let Some(next_pos) = after[10..].find("_|WARNING:") {
+            &after[..10 + next_pos]
+        } else {
+            after
+        };
+        s = single.to_string();
+    } else {
+        // 2. Otherwise look for `.ROBLOSECURITY=` anywhere (case-insensitive)
+        let lower = s.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".roblosecurity=") {
+            has_marker = true;
+            s = s[pos + ".roblosecurity=".len()..].to_string();
+        } else if let Some(rest) = s
+            .strip_prefix("Cookie:")
+            .or_else(|| s.strip_prefix("cookie:"))
+        {
+            s = rest.trim().to_string();
+        }
+    }
+
+    // Join hard-wrapped lines belonging to the same cookie, stopping before notes/other lines
+    let mut joined = String::with_capacity(s.len());
+    for (idx, line) in s.lines().enumerate() {
+        let part = line.trim();
+        if part.is_empty() {
+            if !joined.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if idx == 0 {
+            joined.push_str(part);
+        } else if is_wrapped_cookie_continuation(part) {
+            joined.push_str(part);
+        } else {
+            break;
+        }
+    }
+
+    // Cut off trailing cookie attributes/delimiters; only split on whitespace when a cookie marker was found
+    let cut = if has_marker {
+        joined
+            .split([';', '"', '\'', '`', ',', '}', ']', '\u{201C}', '\u{201D}', '\t', ' '])
+            .next()
+            .unwrap_or("")
+    } else {
+        joined
+            .split([';', '"', '\'', '`', ',', '}', ']', '\u{201C}', '\u{201D}'])
+            .next()
+            .unwrap_or("")
+    };
+
+    cut.trim().to_string()
+}
+
 pub fn clean_cookie(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
-    if let Some(stripped) = s.strip_prefix(".ROBLOSECURITY=") {
-        s = stripped.to_string();
+    let from_json = extract_cookie_from_json(raw);
+    if let Some(first) = from_json.into_iter().next() {
+        return first;
     }
-    if let Some((first, _)) = s.split_once(';') {
-        s = first.to_string();
+    clean_cookie_token(raw)
+}
+
+/// Validates and builds a safe HTTP `Cookie: .ROBLOSECURITY=<value>` header so reqwest
+/// can never fail with an opaque `builder error` on non-ASCII, CRLF, or malformed input.
+pub fn build_cookie_header(raw_cookie: &str) -> Result<(String, HeaderValue), String> {
+    let cookie = clean_cookie(raw_cookie);
+    if cookie.is_empty() {
+        return Err("Cookie không được để trống.".to_string());
     }
-    s.trim().trim_matches('"').to_string()
+    if cookie.len() < 12 || !cookie.bytes().all(|b| b.is_ascii_graphic() && b != b';') {
+        return Err(
+            "Cookie .ROBLOSECURITY không hợp lệ (quá ngắn, chứa ký tự lạ hoặc không phải ASCII). Hãy dán đúng chuỗi bắt đầu bằng _|WARNING:-DO-NOT-SHARE-THIS..."
+                .to_string(),
+        );
+    }
+    let header_str = format!(".ROBLOSECURITY={cookie}");
+    let header_val = HeaderValue::from_str(&header_str).map_err(|_| {
+        "Cookie .ROBLOSECURITY không hợp lệ (sai định dạng HTTP header). Hãy kiểm tra lại chuỗi đã dán."
+            .to_string()
+    })?;
+    Ok((cookie, header_val))
+}
+
+/// Extract and deduplicate all `.ROBLOSECURITY` cookies from bulk text, `.txt`/`.csv` combo lists
+/// (`user:pass:cookie`, `user|pass|cookie`, raw lines), or Cookie-Editor JSON exports.
+/// Returns `(Vec<(1-based line number, cleaned_cookie)>, skipped_duplicates_count)`.
+pub fn extract_cookies_from_bulk_text(raw: &str) -> (Vec<(usize, String)>, usize) {
+    let stripped = strip_invisible_chars(raw);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut skipped_dups = 0usize;
+
+    let mut push_candidate = |line_no: usize, cand: String| {
+        if cand.is_empty() {
+            return;
+        }
+        if seen.insert(cand.clone()) {
+            out.push((line_no, cand));
+        } else {
+            skipped_dups += 1;
+        }
+    };
+
+    // 1. Cookie-Editor / EditThisCookie JSON array or object
+    let from_json = extract_cookie_from_json(&stripped);
+    if !from_json.is_empty() {
+        for (i, c) in from_json.into_iter().enumerate() {
+            push_candidate(i + 1, c);
+        }
+        return (out, skipped_dups);
+    }
+
+    // 2. Line-by-line (also handles multiple `_|WARNING:` cookies pasted on the same line)
+    for (idx, line) in stripped.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+            continue;
+        }
+        let line_no = idx + 1;
+        let warning_positions: Vec<usize> = t.match_indices("_|WARNING:").map(|(p, _)| p).collect();
+        if warning_positions.len() > 1 {
+            for w_idx in 0..warning_positions.len() {
+                let start = warning_positions[w_idx];
+                let end = warning_positions
+                    .get(w_idx + 1)
+                    .copied()
+                    .unwrap_or(t.len());
+                let slice = &t[start..end];
+                push_candidate(line_no, clean_cookie_token(slice));
+            }
+        } else {
+            push_candidate(line_no, clean_cookie_token(t));
+        }
+    }
+
+    (out, skipped_dups)
 }
 
 pub fn parse_target_input(input: &str) -> ParsedTarget {
@@ -142,21 +356,30 @@ pub fn parse_target_input(input: &str) -> ParsedTarget {
 }
 
 pub async fn validate_cookie(http: &Client, raw_cookie: &str) -> Result<ValidatedAccount, String> {
-    let cookie = clean_cookie(raw_cookie);
-    if cookie.is_empty() {
-        return Err("Cookie is empty".to_string());
+    let (_cookie, cookie_header) = build_cookie_header(raw_cookie)?;
+
+    let mut attempt = 0u8;
+    let resp = loop {
+        let r = http
+            .get("https://users.roblox.com/v1/users/authenticated")
+            .header(reqwest::header::COOKIE, cookie_header.clone())
+            .send()
+            .await
+            .map_err(|e| format!("Không kết nối được tới máy chủ Roblox: {e}"))?;
+        if r.status().as_u16() == 429 && attempt == 0 {
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            continue;
+        }
+        break r;
+    };
+
+    if resp.status().as_u16() == 401 {
+        return Err("Cookie không hợp lệ hoặc đã hết hạn (HTTP 401)".to_string());
     }
-
-    let resp = http
-        .get("https://users.roblox.com/v1/users/authenticated")
-        .header("Cookie", format!(".ROBLOSECURITY={cookie}"))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Roblox auth API: {e}"))?;
-
     if !resp.status().is_success() {
         return Err(format!(
-            "Invalid or expired .ROBLOSECURITY cookie (HTTP {})",
+            "Cookie không hợp lệ hoặc Roblox từ chối (HTTP {})",
             resp.status().as_u16()
         ));
     }
@@ -209,16 +432,13 @@ pub async fn fetch_avatar_headshot(http: &Client, user_id: u64) -> Option<String
 }
 
 pub async fn get_auth_ticket(http: &Client, raw_cookie: &str) -> Result<String, String> {
-    let cookie = clean_cookie(raw_cookie);
-    if cookie.is_empty() {
-        return Err("Account has no cookie stored".to_string());
-    }
-    let cookie_header = format!(".ROBLOSECURITY={cookie}");
+    let (_cookie, cookie_header) = build_cookie_header(raw_cookie)
+        .map_err(|e| format!("Cookie tài khoản không hợp lệ: {e}"))?;
     let endpoint = "https://auth.roblox.com/v1/authentication-ticket";
 
     let first = http
         .post(endpoint)
-        .header("Cookie", &cookie_header)
+        .header(reqwest::header::COOKIE, cookie_header.clone())
         .header("Referer", "https://www.roblox.com/")
         .header("Content-Type", "application/json")
         .body("{}")
@@ -235,7 +455,7 @@ pub async fn get_auth_ticket(http: &Client, raw_cookie: &str) -> Result<String, 
             .to_string();
 
         http.post(endpoint)
-            .header("Cookie", &cookie_header)
+            .header(reqwest::header::COOKIE, cookie_header)
             .header("Referer", "https://www.roblox.com/")
             .header("Content-Type", "application/json")
             .header("x-csrf-token", csrf)
@@ -315,12 +535,11 @@ pub async fn resolve_share_link(
     raw_cookie: &str,
     code: &str,
 ) -> Option<ResolvedShareLink> {
-    let cookie = clean_cookie(raw_cookie);
-    if cookie.is_empty() || code.trim().is_empty() {
+    if code.trim().is_empty() {
         return None;
     }
+    let (_cookie, cookie_header) = build_cookie_header(raw_cookie).ok()?;
     let endpoint = "https://apis.roblox.com/sharelinks/v1/resolve-link";
-    let cookie_header = format!(".ROBLOSECURITY={cookie}");
     let payload = serde_json::json!({
         "linkId": code.trim(),
         "linkType": "Server"
@@ -328,7 +547,7 @@ pub async fn resolve_share_link(
 
     let first = http
         .post(endpoint)
-        .header("Cookie", &cookie_header)
+        .header(reqwest::header::COOKIE, cookie_header.clone())
         .header("Referer", "https://www.roblox.com/")
         .header("Origin", "https://www.roblox.com")
         .header("Content-Type", "application/json")
@@ -344,7 +563,7 @@ pub async fn resolve_share_link(
             .and_then(|v| v.to_str().ok())?
             .to_string();
         http.post(endpoint)
-            .header("Cookie", &cookie_header)
+            .header(reqwest::header::COOKIE, cookie_header)
             .header("Referer", "https://www.roblox.com/")
             .header("Origin", "https://www.roblox.com")
             .header("Content-Type", "application/json")
@@ -1164,11 +1383,61 @@ mod tests {
     }
 
     #[test]
-    fn cleans_cookie_prefix() {
+    fn cleans_cookie_prefix_and_sanitizes_headers() {
         assert_eq!(
             clean_cookie("  .ROBLOSECURITY=_|WARNING:-TEST; path=/  "),
             "_|WARNING:-TEST"
         );
+        // Combo user:pass:cookie with BOM, zero-width spaces, smart quotes and line wrap
+        assert_eq!(
+            clean_cookie("\u{FEFF}myuser:mypass:\u{201C}_|WARNING:-DO-NOT-SHARE\r\n-PAYLOAD123\u{201D}\u{200B}"),
+            "_|WARNING:-DO-NOT-SHARE-PAYLOAD123"
+        );
+        // Cookie header with multiple cookies
+        assert_eq!(
+            clean_cookie("Cookie: GuestData=1; .ROBLOSECURITY=_|WARNING:-ABC_123; Path=/"),
+            "_|WARNING:-ABC_123"
+        );
+        // Cookie-Editor JSON array export
+        let json_export = r#"[{"name":"Other","value":"x"},{"name":".ROBLOSECURITY","value":"_|WARNING:-JSON999"}]"#;
+        assert_eq!(clean_cookie(json_export), "_|WARNING:-JSON999");
+
+        // Header builder succeeds on cleaned cookie and rejects pure non-ASCII without reqwest builder error
+        let (c, hv) = build_cookie_header("user:pass:_|WARNING:-OK_1\r\n").unwrap();
+        assert_eq!(c, "_|WARNING:-OK_1");
+        assert_eq!(hv.to_str().unwrap(), ".ROBLOSECURITY=_|WARNING:-OK_1");
+        assert!(build_cookie_header("xin chào tiếng việt").is_err());
+        assert!(build_cookie_header("   \r\n\t  ").is_err());
+    }
+
+    #[test]
+    fn extracts_and_deduplicates_bulk_cookies_across_formats() {
+        let bulk = "\
+# comment line
+user1:pass1:_|WARNING:-COOKIE_ONE
+user2|pass2|_|WARNING:-COOKIE_TWO; Path=/
+user1_dup:pass1:_|WARNING:-COOKIE_ONE
+Cookie: foo=bar; .ROBLOSECURITY=_|WARNING:-COOKIE_THREE; HttpOnly
+_|WARNING:-COOKIE_FOUR _|WARNING:-COOKIE_FIVE
+";
+        let (items, dups) = extract_cookies_from_bulk_text(bulk);
+        assert_eq!(dups, 1);
+        let values: Vec<&str> = items.iter().map(|(_, c)| c.as_str()).collect();
+        assert_eq!(
+            values,
+            vec![
+                "_|WARNING:-COOKIE_ONE",
+                "_|WARNING:-COOKIE_TWO",
+                "_|WARNING:-COOKIE_THREE",
+                "_|WARNING:-COOKIE_FOUR",
+                "_|WARNING:-COOKIE_FIVE",
+            ]
+        );
+
+        let json_bulk = r#"[{"name":".ROBLOSECURITY","value":"_|WARNING:-J1"},{"name":".ROBLOSECURITY","value":"_|WARNING:-J2"},{"name":".ROBLOSECURITY","value":"_|WARNING:-J1"}]"#;
+        let (jitems, jdups) = extract_cookies_from_bulk_text(json_bulk);
+        assert_eq!(jdups, 1);
+        assert_eq!(jitems.len(), 2);
     }
 
     #[test]

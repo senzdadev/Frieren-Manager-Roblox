@@ -191,6 +191,9 @@ export function renderAccountsTab(container) {
         </h1>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-soft btn-sm" id="btn-bulk-import-open">
+          ${icon('upload', 14)} <span>${escapeHtml(t('accounts.bulkImportBtn'))}</span>
+        </button>
         <button type="button" class="btn btn-success btn-sm" id="btn-launch-all" ${state.accounts.length ? '' : 'disabled'}>
           ${icon('play', 14)} <span>${escapeHtml(t('accounts.launchAll'))}</span>
         </button>
@@ -1050,7 +1053,8 @@ function bindAccountsEvents(container) {
     });
   });
 
-  // Add Account Card
+  // Add Account Card & Header Bulk Import Button
+  container.querySelector('#btn-bulk-import-open')?.addEventListener('click', () => openAddAccountModal({ initialMode: 'bulk' }));
   container.querySelector('#btn-add-account-card')?.addEventListener('click', () => openAddAccountModal());
 
   // Card Buttons

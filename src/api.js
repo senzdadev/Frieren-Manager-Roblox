@@ -453,9 +453,13 @@ async function mockInvoke(cmd, args = {}) {
     case 'accounts_load':
       return mockDB.accounts.map((a) => ({ ...a }));
     case 'accounts_validate_cookie': {
-      const raw = (args.cookie || '').trim();
-      if (raw.length < 12) throw new Error('Cookie quá ngắn hoặc không hợp lệ');
-      const suffix = Math.abs(raw.split('').reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0)) % 9000 + 1000;
+      const raw = String(args.cookie || '').replace(/[\uFEFF\u200B-\u200D\u2060\u00A0]/g, '').trim();
+      const idx = raw.indexOf('_|WARNING:');
+      const clean = (idx >= 0 ? raw.slice(idx) : raw).split(/[;"'`,}\]\s]/)[0].trim();
+      if (clean.length < 12 || !/^[\x21-\x7E]+$/.test(clean)) {
+        throw new Error('Cookie .ROBLOSECURITY không hợp lệ (chứa ký tự lạ hoặc quá ngắn)');
+      }
+      const suffix = Math.abs(clean.split('').reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0)) % 9000 + 1000;
       return {
         userId: 8500000000 + suffix,
         username: `Mage_${suffix}`,
@@ -488,17 +492,43 @@ async function mockInvoke(cmd, args = {}) {
       return { ...acc };
     }
     case 'accounts_bulk_import': {
-      const lines = (args.cookiesText || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const rawLines = (args.cookiesText || '').split(/\r?\n/);
+      const seen = new Set();
+      const items = [];
+      let skippedDuplicates = 0;
+      rawLines.forEach((l, i) => {
+        const t = l.replace(/[\uFEFF\u200B-\u200D\u2060\u00A0]/g, '').trim();
+        if (!t || t.startsWith('#') || t.startsWith('//')) return;
+        const pos = t.indexOf('_|WARNING:');
+        const clean = (pos >= 0 ? t.slice(pos) : t).split(/[;"'`,}\]\s]/)[0].trim();
+        if (!clean) return;
+        if (seen.has(clean)) skippedDuplicates += 1;
+        else {
+          seen.add(clean);
+          items.push({ lineNo: i + 1, clean });
+        }
+      });
       const added = [];
       const failed = [];
-      for (const line of lines) {
+      let done = 0;
+      for (const item of items) {
+        let lastUser = '';
         try {
-          added.push(await mockInvoke('accounts_add', { cookie: line, placeId: args.placeId || '', serverLink: '', note: '' }));
+          const acc = await mockInvoke('accounts_add', {
+            cookie: item.clean,
+            placeId: args.placeId || '',
+            serverLink: args.serverLink || '',
+            note: args.note || '',
+          });
+          added.push(acc);
+          lastUser = acc.username;
         } catch (e) {
-          failed.push(line.slice(0, 18) + '... (' + e.message + ')');
+          failed.push(`Dòng ${item.lineNo}: ${e.message}`);
         }
+        done += 1;
+        emitMock('bulk-import-progress', { done, total: items.length, added: added.length, failed: failed.length, lastUser });
       }
-      return { added, failed };
+      return { added, updated: 0, skippedDuplicates, failed };
     }
     case 'accounts_update': {
       const idx = mockDB.accounts.findIndex((a) => a.id === args.id);

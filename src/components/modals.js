@@ -184,15 +184,75 @@ export function openConfirm({ title, message, danger = true, onConfirm }) {
   });
 }
 
+function previewBulkCookies(rawText) {
+  const text = String(rawText || '').replace(/[\uFEFF\u200B-\u200D\u2060\u00A0]/g, '');
+  const trimmed = text.trim();
+  if (!trimmed) return { count: 0, duplicates: 0 };
+
+  const seen = new Set();
+  let duplicates = 0;
+  const push = (val) => {
+    const clean = String(val || '')
+      .split(/[;"'`,}\]\u201C\u201D\s]/)[0]
+      .trim();
+    if (!clean) return;
+    if (seen.has(clean)) duplicates += 1;
+    else seen.add(clean);
+  };
+
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const walk = (v) => {
+        if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') {
+          if (String(v.name || '').trim().toLowerCase() === '.roblosecurity' && typeof v.value === 'string') {
+            push(v.value);
+            return;
+          }
+          if (typeof v['.ROBLOSECURITY'] === 'string') push(v['.ROBLOSECURITY']);
+          Object.values(v).forEach((child) => {
+            if (child && typeof child === 'object') walk(child);
+          });
+        }
+      };
+      walk(parsed);
+      if (seen.size > 0) return { count: seen.size, duplicates };
+    } catch {}
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    const matches = [...line.matchAll(/_\|WARNING:/g)];
+    if (matches.length > 1) {
+      for (let i = 0; i < matches.length; i += 1) {
+        const start = matches[i].index;
+        const end = i + 1 < matches.length ? matches[i + 1].index : line.length;
+        push(line.slice(start, end));
+      }
+    } else if (matches.length === 1) {
+      push(line.slice(matches[0].index));
+    } else {
+      const m = line.match(/\.roblosecurity\s*=\s*([^\s;"']+)/i);
+      if (m) push(m[1]);
+      else push(line);
+    }
+  }
+  return { count: seen.size, duplicates };
+}
+
 // ---------- Add Account Modal (4 Tabs: Browser Login, Quick Code/QR, Cookie, Bulk Import) ----------
-export function openAddAccountModal({ onSuccess } = {}) {
-  let mode = 'browser';
+export function openAddAccountModal({ initialMode = 'browser', onSuccess } = {}) {
+  const validModes = new Set(['browser', 'quick', 'single', 'bulk']);
+  let mode = validModes.has(initialMode) ? initialMode : 'browser';
   let quickSession = null; // { code, privateKey, qrDataUrl, expirationTime, confirmUrl }
   let quickPollTimer = null;
   let quickCountdownTimer = null;
   let pollInFlight = false;
   let browserActive = false;
   let unlistenBrowser = null;
+  let unlistenBulkProgress = null;
   let closed = false;
 
   const stopQuickTimers = (cancelRemote = false) => {
@@ -214,6 +274,10 @@ export function openAddAccountModal({ onSuccess } = {}) {
     if (unlistenBrowser) {
       try { unlistenBrowser(); } catch {}
       unlistenBrowser = null;
+    }
+    if (unlistenBulkProgress) {
+      try { unlistenBulkProgress(); } catch {}
+      unlistenBulkProgress = null;
     }
     if (browserActive) {
       browserActive = false;
@@ -289,7 +353,11 @@ export function openAddAccountModal({ onSuccess } = {}) {
     <div id="add-single-pane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div class="form-group">
         <label class="form-label" for="add-cookie-input">${escapeHtml(t('modals.cookieLabel'))}</label>
-        <textarea id="add-cookie-input" class="textarea" rows="3" placeholder="${escapeHtml(t('modals.cookiePlaceholder'))}"></textarea>
+        <textarea id="add-cookie-input" class="textarea mono" rows="3" placeholder="${escapeHtml(t('modals.cookiePlaceholder'))}"></textarea>
+        <div id="single-multi-hint" class="single-multi-hint hidden">
+          <span id="single-multi-hint-text"></span>
+          <button type="button" class="btn btn-xs btn-soft" id="btn-move-to-bulk">${icon('upload', 12)} ${escapeHtml(t('modals.moveToBulkBtn'))}</button>
+        </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-sm btn-soft" id="btn-validate-cookie">
             ${icon('shield-check', 14)} ${escapeHtml(t('modals.validateBtn'))}
@@ -312,13 +380,45 @@ export function openAddAccountModal({ onSuccess } = {}) {
     <!-- Tab 4: Bulk Cookie Import -->
     <div id="add-bulk-pane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div class="form-group">
-        <label class="form-label" for="bulk-cookies-input">${escapeHtml(t('modals.bulkLabel'))}</label>
-        <textarea id="bulk-cookies-input" class="textarea" rows="6" placeholder="${escapeHtml(t('modals.bulkPlaceholder'))}"></textarea>
+        <div class="bulk-tools-row">
+          <label class="form-label" for="bulk-cookies-input" style="margin:0;">${escapeHtml(t('modals.bulkLabel'))}</label>
+          <span class="badge mono" id="bulk-detected-badge">0 cookie</span>
+        </div>
+        <div class="bulk-tools-actions">
+          <input type="file" id="bulk-file-input" accept=".txt,.csv,.json,.log" class="hidden" />
+          <button type="button" class="btn btn-xs btn-soft" id="btn-bulk-load-file">
+            ${icon('upload', 12)} <span>${escapeHtml(t('modals.bulkLoadFile'))}</span>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-bulk-paste">
+            ${icon('copy', 12)} <span>${escapeHtml(t('modals.bulkPasteBtn'))}</span>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-bulk-clear">
+            ${icon('trash', 12)} <span>${escapeHtml(t('modals.bulkClearBtn'))}</span>
+          </button>
+        </div>
+        <textarea id="bulk-cookies-input" class="textarea mono" rows="6" placeholder="${escapeHtml(t('modals.bulkPlaceholder'))}"></textarea>
+        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">
+          ${escapeHtml(t('modals.bulkFormatHint'))}
+        </div>
       </div>
-      <div class="form-group">
-        <label class="form-label" for="bulk-place-input">${escapeHtml(t('modals.placeLabel'))}</label>
-        <input id="bulk-place-input" class="input mono" placeholder="2753915549" />
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="bulk-place-input">${escapeHtml(t('modals.placeLabel'))}</label>
+          <input id="bulk-place-input" class="input mono" placeholder="2753915549" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="bulk-note-input">${escapeHtml(t('modals.noteLabel'))}</label>
+          <input id="bulk-note-input" class="input" placeholder="${escapeHtml(t('modals.notePlaceholder'))}" />
+        </div>
       </div>
+      <div id="bulk-progress-box" class="bulk-progress-box hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+          <span id="bulk-progress-text" style="font-weight:600;color:var(--accent);"></span>
+          <span id="bulk-progress-count" class="mono" style="color:var(--text-secondary);"></span>
+        </div>
+        <div class="bulk-progress-track"><div class="bulk-progress-fill" id="bulk-progress-fill" style="width:0%"></div></div>
+      </div>
+      <div id="bulk-result-box" class="bulk-result-box hidden"></div>
     </div>
 
     <div class="safety-banner">
@@ -435,8 +535,110 @@ export function openAddAccountModal({ onSuccess } = {}) {
       host.querySelectorAll('[data-add-mode]').forEach((btn) => {
         btn.addEventListener('click', () => switchMode(btn.dataset.addMode));
       });
+      switchMode(mode);
 
       host.querySelector('#add-acc-cancel')?.addEventListener('click', closeModal);
+
+      // Single cookie multi-line auto-detect helper
+      const singleInput = host.querySelector('#add-cookie-input');
+      const singleMultiHint = host.querySelector('#single-multi-hint');
+      const singleMultiText = host.querySelector('#single-multi-hint-text');
+      const bulkInput = host.querySelector('#bulk-cookies-input');
+      const bulkBadge = host.querySelector('#bulk-detected-badge');
+      const bulkProgressBox = host.querySelector('#bulk-progress-box');
+      const bulkProgressText = host.querySelector('#bulk-progress-text');
+      const bulkProgressCount = host.querySelector('#bulk-progress-count');
+      const bulkProgressFill = host.querySelector('#bulk-progress-fill');
+      const bulkResultBox = host.querySelector('#bulk-result-box');
+
+      const refreshBulkBadge = () => {
+        const { count, duplicates } = previewBulkCookies(bulkInput?.value || '');
+        if (bulkBadge) {
+          bulkBadge.textContent = duplicates > 0
+            ? t('modals.bulkDetectedDups', { count, dups: duplicates })
+            : t('modals.bulkDetected', { count });
+          bulkBadge.classList.toggle('badge-accent', count > 0);
+        }
+      };
+
+      singleInput?.addEventListener('input', () => {
+        const { count } = previewBulkCookies(singleInput.value);
+        if (count >= 2) {
+          singleMultiHint?.classList.remove('hidden');
+          if (singleMultiText) singleMultiText.textContent = t('modals.singleMultiDetected', { count });
+        } else {
+          singleMultiHint?.classList.add('hidden');
+        }
+      });
+
+      host.querySelector('#btn-move-to-bulk')?.addEventListener('click', () => {
+        if (bulkInput && singleInput) {
+          bulkInput.value = singleInput.value;
+          singleInput.value = '';
+          singleMultiHint?.classList.add('hidden');
+          refreshBulkBadge();
+          switchMode('bulk');
+        }
+      });
+
+      bulkInput?.addEventListener('input', refreshBulkBadge);
+
+      const bulkFileInput = host.querySelector('#bulk-file-input');
+      host.querySelector('#btn-bulk-load-file')?.addEventListener('click', () => bulkFileInput?.click());
+      bulkFileInput?.addEventListener('change', async (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file || !bulkInput) return;
+        try {
+          const text = await file.text();
+          bulkInput.value = bulkInput.value.trim() ? `${bulkInput.value.trim()}\n${text}` : text;
+          refreshBulkBadge();
+          showToast({ kind: 'info', title: file.name, message: bulkBadge?.textContent || '' });
+        } catch (err) {
+          showToast({ kind: 'error', title: t('modals.bulkLoadFile'), message: String(err?.message || err) });
+        } finally {
+          bulkFileInput.value = '';
+        }
+      });
+
+      host.querySelector('#btn-bulk-paste')?.addEventListener('click', async () => {
+        try {
+          const clip = await navigator.clipboard?.readText();
+          if (clip && bulkInput) {
+            bulkInput.value = bulkInput.value.trim() ? `${bulkInput.value.trim()}\n${clip}` : clip;
+            refreshBulkBadge();
+          }
+        } catch {
+          showToast({ kind: 'warning', title: t('modals.bulkPasteBtn'), message: 'Ctrl+V vào ô danh sách để dán.' });
+        }
+      });
+
+      host.querySelector('#btn-bulk-clear')?.addEventListener('click', () => {
+        if (bulkInput) bulkInput.value = '';
+        bulkResultBox?.classList.add('hidden');
+        bulkProgressBox?.classList.add('hidden');
+        refreshBulkBadge();
+      });
+
+      listen('bulk-import-progress', (p) => {
+        if (!p || closed) return;
+        const total = Math.max(1, Number(p.total || 1));
+        const done = Math.min(total, Number(p.done || 0));
+        const pct = Math.round((done / total) * 100);
+        bulkProgressBox?.classList.remove('hidden');
+        if (bulkProgressFill) bulkProgressFill.style.width = `${pct}%`;
+        if (bulkProgressCount) bulkProgressCount.textContent = `${done}/${total}`;
+        if (bulkProgressText) {
+          bulkProgressText.textContent = p.lastUser
+            ? t('modals.bulkProgressUser', { user: p.lastUser, ok: p.added || 0, fail: p.failed || 0 })
+            : t('modals.bulkProgressChecking', { done, total });
+        }
+      }).then((fn) => {
+        if (closed) {
+          try { fn?.(); } catch {}
+        } else {
+          unlistenBulkProgress = fn;
+        }
+      });
 
       // Browser Login wiring
       const startBtn = host.querySelector('#btn-browser-login-start');
@@ -550,19 +752,56 @@ export function openAddAccountModal({ onSuccess } = {}) {
             closeModal();
             onSuccess?.(acc);
           } else {
-            const cookiesText = host.querySelector('#bulk-cookies-input')?.value.trim();
-            const placeId = host.querySelector('#bulk-place-input')?.value.trim() || '';
-            if (!cookiesText) throw new Error('Vui lòng dán ít nhất 1 cookie');
-            const res = await invoke('accounts_bulk_import', { cookiesText, placeId });
+            const cookiesText = bulkInput?.value.trim() || '';
+            const rawTarget = host.querySelector('#bulk-place-input')?.value.trim() || '';
+            const note = host.querySelector('#bulk-note-input')?.value.trim() || '';
+            if (!cookiesText) throw new Error('Vui lòng dán hoặc tải ít nhất 1 cookie');
+
+            const { placeId, serverLink } = await resolveTargetSafe(rawTarget, invoke, () => {
+              showToast({ kind: 'warning', title: t('modals.tabBulk'), message: t('accounts.targetFallbackWarn') });
+            });
+
+            bulkResultBox?.classList.add('hidden');
+            bulkProgressBox?.classList.remove('hidden');
+            if (bulkProgressFill) bulkProgressFill.style.width = '8%';
+            if (bulkProgressText) bulkProgressText.textContent = t('modals.validating');
+            if (bulkProgressCount) bulkProgressCount.textContent = '';
+
+            const res = await invoke('accounts_bulk_import', { cookiesText, placeId, serverLink, note });
             state.accounts = await invoke('accounts_load');
             notify('accounts');
+
+            const okCount = res.added?.length || 0;
+            const failCount = res.failed?.length || 0;
+            const dupCount = res.skippedDuplicates || 0;
+            const summary = [
+              `+${okCount} OK`,
+              dupCount ? `${dupCount} trùng` : '',
+              failCount ? `${failCount} lỗi` : '',
+            ].filter(Boolean).join(' · ');
+
             showToast({
-              kind: res.failed?.length ? 'warning' : 'success',
+              kind: failCount ? (okCount ? 'warning' : 'error') : 'success',
               title: t('modals.tabBulk'),
-              message: `+${res.added?.length || 0} OK${res.failed?.length ? ` · ${res.failed.length} lỗi` : ''}`,
+              message: summary,
             });
-            closeModal();
             onSuccess?.(res);
+
+            if (failCount === 0) {
+              closeModal();
+            } else if (bulkResultBox) {
+              if (bulkProgressFill) bulkProgressFill.style.width = '100%';
+              bulkResultBox.classList.remove('hidden');
+              bulkResultBox.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                  <strong style="font-size:12.5px;color:${okCount ? 'var(--warning)' : 'var(--danger)'};">${escapeHtml(summary)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--text-muted);">${failCount} lỗi</span>
+                </div>
+                <div class="bulk-fail-list">
+                  ${res.failed.map((msg) => `<div class="bulk-fail-item">${escapeHtml(msg)}</div>`).join('')}
+                </div>
+              `;
+            }
           }
         } catch (err) {
           showToast({ kind: 'error', title: t('modals.addTitle'), message: String(err?.message || err) });

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde::Serialize;
-use serde_json::{Map, Value};
-use tauri::{AppHandle, Manager, State};
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 use uuid::Uuid;
@@ -64,6 +64,8 @@ pub struct OkMessageResponse {
 #[serde(rename_all = "camelCase")]
 pub struct BulkImportResponse {
     pub added: Vec<AccountPublic>,
+    pub updated: usize,
+    pub skipped_duplicates: usize,
     pub failed: Vec<String>,
 }
 
@@ -613,29 +615,90 @@ pub async fn accounts_bulk_import(
     state: State<'_, Arc<AppState>>,
     cookies_text: String,
     place_id: Option<String>,
+    server_link: Option<String>,
+    note: Option<String>,
 ) -> Result<BulkImportResponse, String> {
     if state.vault.read().locked {
         return Err("Vault is locked — unlock first".to_string());
     }
-    let default_place = place_id.unwrap_or_default().trim().to_string();
+    let mut default_place = place_id.unwrap_or_default().trim().to_string();
+    let mut default_link = server_link.unwrap_or_default().trim().to_string();
+    if !default_place.is_empty() && !default_place.chars().all(|c| c.is_ascii_digit()) {
+        let parsed = roblox_api::parse_target_input(&default_place);
+        default_place = parsed.place_id;
+        if default_link.is_empty() {
+            default_link = parsed.server_link;
+        }
+    } else if default_place.is_empty() && !default_link.is_empty() {
+        default_place = roblox_api::parse_target_input(&default_link).place_id;
+    }
+    let default_note = note.unwrap_or_default().trim().to_string();
+
+    let (candidates, skipped_duplicates) = roblox_api::extract_cookies_from_bulk_text(&cookies_text);
+    if candidates.is_empty() {
+        return Err("Không tìm thấy cookie hợp lệ nào trong danh sách đã dán.".to_string());
+    }
+
+    let total = candidates.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (order, (line_no, clean)) in candidates.into_iter().enumerate() {
+        let sem_c = Arc::clone(&sem);
+        let http = state.http.clone();
+        join_set.spawn(async move {
+            let _permit = sem_c.acquire_owned().await;
+            let res = roblox_api::validate_cookie(&http, &clean).await;
+            (order, line_no, clean, res)
+        });
+    }
+
+    let mut validated_results = Vec::with_capacity(total);
+    let mut done = 0usize;
+    let mut ok_count = 0usize;
+    let mut fail_count = 0usize;
+
+    while let Some(joined) = join_set.join_next().await {
+        let Ok((order, line_no, clean, res)) = joined else {
+            continue;
+        };
+        done += 1;
+        let last_user = match &res {
+            Ok(v) => {
+                ok_count += 1;
+                v.username.clone()
+            }
+            Err(_) => {
+                fail_count += 1;
+                String::new()
+            }
+        };
+        if let Some(handle) = state.app_handle.read().as_ref() {
+            let _ = handle.emit(
+                "bulk-import-progress",
+                json!({
+                    "done": done,
+                    "total": total,
+                    "added": ok_count,
+                    "failed": fail_count,
+                    "lastUser": last_user,
+                }),
+            );
+        }
+        validated_results.push((order, line_no, clean, res));
+    }
+
+    // Preserve original paste line order for deterministic account list & error reporting
+    validated_results.sort_by_key(|(order, _, _, _)| *order);
+
     let mut added = Vec::new();
+    let mut updated = 0usize;
     let mut failed = Vec::new();
 
-    for (idx, line) in cookies_text.lines().enumerate() {
-        let raw = line.trim();
-        if raw.is_empty() || raw.starts_with('#') {
-            continue;
-        }
-        // Support `user:pass:cookie` or raw cookie lines
-        let cookie_candidate = if let Some(pos) = raw.find("_|WARNING:") {
-            &raw[pos..]
-        } else {
-            raw
-        };
-        let clean = roblox_api::clean_cookie(cookie_candidate);
-        match roblox_api::validate_cookie(&state.http, &clean).await {
+    for (_order, line_no, clean, res) in validated_results {
+        match res {
             Ok(val) => {
-                let pub_acc = {
+                let (pub_acc, was_update) = {
                     let mut accounts = state.accounts.write();
                     if let Some(existing) = accounts.iter_mut().find(|a| a.user_id == val.user_id) {
                         existing.username = val.username;
@@ -645,7 +708,13 @@ pub async fn accounts_bulk_import(
                         if !default_place.is_empty() {
                             existing.place_id = default_place.clone();
                         }
-                        AccountPublic::from(&*existing)
+                        if !default_link.is_empty() {
+                            existing.server_link = default_link.clone();
+                        }
+                        if !default_note.is_empty() {
+                            existing.note = default_note.clone();
+                        }
+                        (AccountPublic::from(&*existing), true)
                     } else {
                         let acc = StoredAccount {
                             id: Uuid::new_v4().to_string(),
@@ -655,9 +724,9 @@ pub async fn accounts_bulk_import(
                             avatar_url: val.avatar_url,
                             cookie: clean,
                             place_id: default_place.clone(),
-                            server_link: String::new(),
+                            server_link: default_link.clone(),
                             job_id: String::new(),
-                            note: String::new(),
+                            note: default_note.clone(),
                             fps_cap: None,
                             graphics_level: None,
                             window_mode: "normal".to_string(),
@@ -670,13 +739,16 @@ pub async fn accounts_bulk_import(
                         };
                         let p = AccountPublic::from(&acc);
                         accounts.push(acc);
-                        p
+                        (p, false)
                     }
                 };
+                if was_update {
+                    updated += 1;
+                }
                 added.push(pub_acc);
             }
             Err(err) => {
-                failed.push(format!("Line {}: {}", idx + 1, err));
+                failed.push(format!("Dòng {line_no}: {err}"));
             }
         }
     }
@@ -687,10 +759,21 @@ pub async fn accounts_bulk_import(
     state.push_log(
         "SYSTEM",
         "info",
-        format!("Bulk import complete: {} added, {} failed", added.len(), failed.len()),
+        format!(
+            "Bulk import complete: {} ok ({} updated), {} duplicates skipped, {} failed",
+            added.len(),
+            updated,
+            skipped_duplicates,
+            failed.len()
+        ),
         "",
     );
-    Ok(BulkImportResponse { added, failed })
+    Ok(BulkImportResponse {
+        added,
+        updated,
+        skipped_duplicates,
+        failed,
+    })
 }
 
 #[tauri::command]

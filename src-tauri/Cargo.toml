@@ -1,6 +1,6 @@
 [package]
 name = "frieren-manager"
-version = "1.0.4"
+version = "1.0.5"
 description = "Frieren Manager — Multi-Instance Roblox Manager with Frieren Aesthetic"
 authors = ["Frieren Manager"]
 edition = "2021"

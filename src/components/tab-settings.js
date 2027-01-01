@@ -182,7 +182,7 @@ function renderGeneralPane(s) {
       <div class="setting-row" data-search-text="quit exit update cập nhật thoát ứng dụng">
         <div class="setting-info">
           <div class="setting-label">Frieren Manager</div>
-          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.4')}</div>
+          <div class="setting-desc">v${escapeHtml(state.appInfo.version || '1.0.5')}</div>
         </div>
         <div class="setting-control" style="gap:8px;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-check-update">${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}</button>
@@ -261,6 +261,8 @@ function renderGeneralPane(s) {
 }
 
 function renderPerformancePane(s) {
+  const farmFpsVal = Math.max(8, Math.min(60, Number(s.farmFpsCap ?? 12)));
+  const ecoRamVal = Math.max(120, Math.min(400, Number(s.ecoTargetRamMb ?? 185)));
   return `
     <div class="glass-card settings-card stagger-item">
       <div class="setting-row" data-search-text="${escapeHtml((t('settings.ramLockTitle') + ' ' + t('settings.ramLockDesc')).toLowerCase())}">
@@ -325,8 +327,8 @@ function renderPerformancePane(s) {
       <div class="setting-row" data-search-text="${escapeHtml(t('settings.farmFpsCap').toLowerCase())}">
         <div class="setting-info"><div class="setting-label">${escapeHtml(t('settings.farmFpsCap'))}</div></div>
         <div class="setting-control" style="width:220px;">
-          <input type="range" class="lb-slider" data-setting-range="farmFpsCap" min="5" max="120" step="5" value="${s.farmFpsCap}" />
-          <span class="mono" style="min-width:60px;text-align:right;" data-range-out="farmFpsCap">${s.farmFpsCap} FPS</span>
+          <input type="range" class="lb-slider" data-setting-range="farmFpsCap" min="8" max="60" step="1" value="${farmFpsVal}" />
+          <span class="mono" style="min-width:60px;text-align:right;" data-range-out="farmFpsCap">${farmFpsVal} FPS</span>
         </div>
       </div>
 
@@ -335,8 +337,8 @@ function renderPerformancePane(s) {
       <div class="setting-row" data-search-text="${escapeHtml(t('settings.ecoTargetRamMb').toLowerCase())}">
         <div class="setting-info"><div class="setting-label">${escapeHtml(t('settings.ecoTargetRamMb'))}</div></div>
         <div class="setting-control" style="width:220px;">
-          <input type="range" class="lb-slider" data-setting-range="ecoTargetRamMb" min="40" max="400" step="5" value="${s.ecoTargetRamMb ?? 185}" />
-          <span class="mono" style="min-width:60px;text-align:right;" data-range-out="ecoTargetRamMb">${s.ecoTargetRamMb ?? 185}MB</span>
+          <input type="range" class="lb-slider" data-setting-range="ecoTargetRamMb" min="120" max="400" step="5" value="${ecoRamVal}" />
+          <span class="mono" style="min-width:60px;text-align:right;" data-range-out="ecoTargetRamMb">${ecoRamVal}MB</span>
         </div>
       </div>
 
@@ -1016,7 +1018,7 @@ function bindSettingsEvents(container) {
         showToast({ kind: 'gold', title: t('settings.updateAvailableTitle', { ver: res.latestVersion }), message: res.notes || t('settings.updateAvailableDesc'), duration: 6000 });
       } else {
         btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;
-        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.4'})` });
+        showToast({ kind: 'success', title: 'Frieren Manager', message: `${t('settings.updateUpToDate')} (v${res?.currentVersion || state.appInfo.version || '1.0.5'})` });
       }
     } catch (err) {
       btn.innerHTML = `${icon('refresh', 13)} ${escapeHtml(t('settings.checkUpdate'))}`;

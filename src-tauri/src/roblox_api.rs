@@ -431,54 +431,110 @@ pub async fn fetch_avatar_headshot(http: &Client, user_id: u64) -> Option<String
         .map(|s| s.to_string())
 }
 
+fn is_retryable_auth_status(code: u16) -> bool {
+    matches!(code, 429 | 500 | 502 | 503 | 504)
+}
+
+fn auth_retry_delay_ms(attempt: usize, retry_after_header: Option<&str>) -> u64 {
+    if let Some(secs) = retry_after_header.and_then(|s| s.trim().parse::<u64>().ok()) {
+        return secs.clamp(1, 10) * 1000;
+    }
+    match attempt {
+        0 => 1500,
+        _ => 3000,
+    }
+}
+
 pub async fn get_auth_ticket(http: &Client, raw_cookie: &str) -> Result<String, String> {
     let (_cookie, cookie_header) = build_cookie_header(raw_cookie)
         .map_err(|e| format!("Cookie tài khoản không hợp lệ: {e}"))?;
     let endpoint = "https://auth.roblox.com/v1/authentication-ticket";
+    let mut csrf_token: Option<String> = None;
 
-    let first = http
-        .post(endpoint)
-        .header(reqwest::header::COOKIE, cookie_header.clone())
-        .header("Referer", "https://www.roblox.com/")
-        .header("Content-Type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .map_err(|e| format!("Auth ticket request failed: {e}"))?;
-
-    let resp = if first.status().as_u16() == 403 {
-        let csrf = first
-            .headers()
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| "Roblox did not return x-csrf-token".to_string())?
-            .to_string();
-
-        http.post(endpoint)
-            .header(reqwest::header::COOKIE, cookie_header)
+    for attempt in 0..3usize {
+        let mut req = http
+            .post(endpoint)
+            .header(reqwest::header::COOKIE, cookie_header.clone())
             .header("Referer", "https://www.roblox.com/")
-            .header("Content-Type", "application/json")
-            .header("x-csrf-token", csrf)
-            .body("{}")
-            .send()
-            .await
-            .map_err(|e| format!("Auth ticket retry failed: {e}"))?
-    } else {
-        first
-    };
+            .header("Content-Type", "application/json");
+        if let Some(ref token) = csrf_token {
+            req = req.header("x-csrf-token", token.as_str());
+        }
 
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Failed to acquire Roblox auth ticket (HTTP {}) — cookie may be expired",
-            resp.status().as_u16()
-        ));
+        let first = match req.body("{}").send().await {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt < 2 {
+                    let delay_ms = auth_retry_delay_ms(attempt, None);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                return Err(format!("Auth ticket request failed: {e}"));
+            }
+        };
+
+        let resp = if first.status().as_u16() == 403 {
+            let Some(csrf) = first
+                .headers()
+                .get("x-csrf-token")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+            else {
+                return Err("Roblox did not return x-csrf-token".to_string());
+            };
+            csrf_token = Some(csrf.clone());
+
+            match http
+                .post(endpoint)
+                .header(reqwest::header::COOKIE, cookie_header.clone())
+                .header("Referer", "https://www.roblox.com/")
+                .header("Content-Type", "application/json")
+                .header("x-csrf-token", csrf)
+                .body("{}")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt < 2 {
+                        let delay_ms = auth_retry_delay_ms(attempt, None);
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    return Err(format!("Auth ticket retry failed: {e}"));
+                }
+            }
+        } else {
+            first
+        };
+
+        let status = resp.status().as_u16();
+        if is_retryable_auth_status(status) && attempt < 2 {
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok());
+            let delay_ms = auth_retry_delay_ms(attempt, retry_after);
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            continue;
+        }
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Failed to acquire Roblox auth ticket (HTTP {}) — cookie may be expired",
+                status
+            ));
+        }
+
+        return resp
+            .headers()
+            .get("rbx-authentication-ticket")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "Missing rbx-authentication-ticket header".to_string());
     }
 
-    resp.headers()
-        .get("rbx-authentication-ticket")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .ok_or_else(|| "Missing rbx-authentication-ticket header".to_string())
+    Err("Failed to acquire Roblox auth ticket after retries".to_string())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1506,5 +1562,20 @@ _|WARNING:-COOKIE_FOUR _|WARNING:-COOKIE_FIVE
         let r2 = parse_share_link_response(&exp);
         assert_eq!(r2.place_id, "4924922222");
         assert_eq!(r2.job_id.as_deref(), Some("job-uuid-42"));
+    }
+
+    #[test]
+    fn computes_auth_ticket_retry_delays_and_retryable_statuses() {
+        assert!(is_retryable_auth_status(429));
+        assert!(is_retryable_auth_status(503));
+        assert!(!is_retryable_auth_status(401));
+        assert!(!is_retryable_auth_status(403));
+
+        assert_eq!(auth_retry_delay_ms(0, None), 1500);
+        assert_eq!(auth_retry_delay_ms(1, None), 3000);
+        assert_eq!(auth_retry_delay_ms(0, Some("4")), 4000);
+        assert_eq!(auth_retry_delay_ms(0, Some("0")), 1000);
+        assert_eq!(auth_retry_delay_ms(0, Some("60")), 10_000);
+        assert_eq!(auth_retry_delay_ms(0, Some("invalid")), 1500);
     }
 }

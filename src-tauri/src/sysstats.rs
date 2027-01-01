@@ -79,7 +79,8 @@ const PDH_MORE_DATA: u32 = 0x8000_07D2;
 const JOB_OBJECT_CPU_RATE_CONTROL_INFO_CLASS: u32 = 15;
 const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x0000_0001;
 const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x0000_0004;
-const WS_EMPTY_COOLDOWN_SECS: u64 = 12;
+const WS_EMPTY_COOLDOWN_SECS: u64 = 20;
+const WS_SAFE_HARD_ROOF_MB: u32 = 360;
 
 struct WsPidState {
     last_cap_mb: u32,
@@ -468,9 +469,19 @@ pub fn trim_process_memory(pid: u32) -> bool {
     }
 }
 
-/// Applies a hard maximum working-set ceiling (`QUOTA_LIMITS_HARDWS_MAX_ENABLE`)
-/// and empties the active working set so Windows keeps background/headless Roblox
-/// instances locked at or below `soft_max_mb` without creeping back up.
+/// Hybrid 2-tier ceiling: always enforces a safe hard anti-balloon roof (`>= 360 MB`)
+/// so no single Roblox tab can leak to 900–1400 MB and exhaust 16 GB RAM under 13-tab load,
+/// while avoiding `< 350 MB` hard caps that force violent SSD page-fault storms (Error 277).
+/// Lower targets (160–350 MB) are achieved smoothly via periodic `K32EmptyWorkingSet` trims.
+fn working_set_roof_and_flags(clamped_mb: u32) -> (u32, u32) {
+    (
+        clamped_mb.max(WS_SAFE_HARD_ROOF_MB),
+        QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+    )
+}
+
+/// Applies the hybrid working-set roof (`>= 360 MB` hard roof) and empties the active
+/// working set for background/headless Roblox instances.
 pub fn trim_and_cap_working_set(pid: u32, soft_max_mb: Option<u32>) -> bool {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
@@ -478,14 +489,11 @@ pub fn trim_and_cap_working_set(pid: u32, soft_max_mb: Option<u32>) -> bool {
             return false;
         }
         if let Some(mb) = soft_max_mb {
-            let max_bytes = (mb.clamp(40, 4096) as usize) * 1024 * 1024;
+            let clamped_mb = mb.clamp(40, 4096);
+            let (roof_mb, ws_flags) = working_set_roof_and_flags(clamped_mb);
+            let max_bytes = (roof_mb as usize) * 1024 * 1024;
             let min_bytes = (16usize * 1024 * 1024).min(max_bytes / 2);
-            let _ = SetProcessWorkingSetSizeEx(
-                h,
-                min_bytes,
-                max_bytes,
-                QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
-            );
+            let _ = SetProcessWorkingSetSizeEx(h, min_bytes, max_bytes, ws_flags);
         }
         let ok = K32EmptyWorkingSet(h) != 0;
         CloseHandle(h);
@@ -493,13 +501,13 @@ pub fn trim_and_cap_working_set(pid: u32, soft_max_mb: Option<u32>) -> bool {
     }
 }
 
-/// Pure hysteresis + cooldown predicate to prevent 2s page-fault thrash storms.
+/// Pure hysteresis + cooldown predicate to prevent page-fault thrash storms.
 pub fn should_empty_working_set(
     current_ws_mb: u64,
     cap_mb: u32,
     secs_since_last_empty: Option<u64>,
 ) -> bool {
-    let hysteresis = if cap_mb <= 100 { 10u64 } else { 20u64 };
+    let hysteresis = if cap_mb <= 180 { 25u64 } else { 35u64 };
     if current_ws_mb <= (cap_mb as u64).saturating_add(hysteresis) {
         return false;
     }
@@ -509,15 +517,17 @@ pub fn should_empty_working_set(
     }
 }
 
-/// Enforces a hard physical working-set ceiling (`QUOTA_LIMITS_HARDWS_MAX_ENABLE`)
-/// without page-fault thrashing:
-/// - Only calls `SetProcessWorkingSetSizeEx` on first apply or when `max_mb` changes.
-/// - Only calls `K32EmptyWorkingSet` when `current_ws_mb > max_mb + hysteresis` (+20 MB,
-///   or +10 MB when `max_mb <= 100`) AND at least 12s have elapsed since last empty.
+/// Enforces a hybrid 2-tier physical working-set cap without SSD page-fault thrashing:
+/// - Keeps a safe hard anti-balloon roof of `max(clamped_mb, 360) MB` so tabs cannot leak
+///   to 900–1400 MB during 10–13+ tab launches, while never hard-capping below 360 MB.
+/// - Targets `< 360 MB` (e.g. 200 MB RAM Lock, 160 MB Headless 2.0) are enforced gently via
+///   `K32EmptyWorkingSet` when `should_empty_working_set(...)` is true (+25/+35 MB hysteresis
+///   and 20s cooldown) so active RakNet/Lua pages stay responsive.
 /// Returns `(cap_applied, emptied)`.
 pub fn enforce_working_set_hard_lock(pid: u32, max_mb: u32) -> (bool, bool) {
     let clamped_mb = max_mb.clamp(40, 4096);
-    let max_bytes = (clamped_mb as usize) * 1024 * 1024;
+    let (roof_mb, ws_flags) = working_set_roof_and_flags(clamped_mb);
+    let max_bytes = (roof_mb as usize) * 1024 * 1024;
     let min_bytes = if clamped_mb >= 200 {
         (32usize * 1024 * 1024).min(max_bytes / 2)
     } else {
@@ -552,12 +562,7 @@ pub fn enforce_working_set_hard_lock(pid: u32, max_mb: u32) -> (bool, bool) {
             false
         };
         let cap_applied = if need_cap_syscall {
-            SetProcessWorkingSetSizeEx(
-                h,
-                min_bytes,
-                max_bytes,
-                QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
-            ) != 0
+            SetProcessWorkingSetSizeEx(h, min_bytes, max_bytes, ws_flags) != 0
         } else {
             true
         };
@@ -566,7 +571,7 @@ pub fn enforce_working_set_hard_lock(pid: u32, max_mb: u32) -> (bool, bool) {
         if cap_applied || emptied {
             let mut map = ws_cache().lock();
             let entry = map.entry(pid).or_insert(WsPidState {
-                last_cap_mb: clamped_mb,
+                last_cap_mb: if cap_applied { clamped_mb } else { 0 },
                 last_empty_at: None,
             });
             if cap_applied {
@@ -586,14 +591,14 @@ pub fn prune_working_set_cache(live_pids: &[u32]) {
 }
 
 /// Applies or clears a per-PID Windows Job Object hard CPU rate cap.
-/// `cap_percent == 0` uncaps the process (`ControlFlags = 0`); `10..=80` enforces
+/// `cap_percent == 0` uncaps the process (`ControlFlags = 0`); `8..=80` enforces
 /// `JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | HARD_CAP`. Never sets `KILL_ON_JOB_CLOSE`.
 /// Returns `Ok(true)` if updated, `Ok(false)` if unchanged or unassignable (cached).
 pub fn apply_process_cpu_cap(pid: u32, cap_percent: u32) -> Result<bool, String> {
     let norm_cap = if cap_percent == 0 {
         0
     } else {
-        cap_percent.clamp(10, 80)
+        cap_percent.clamp(8, 80)
     };
 
     let mut reg = cpu_job_registry().lock();
@@ -667,7 +672,7 @@ fn build_cpu_rate_info(cap_percent: u32) -> JobObjectCpuRateControlInfo {
             cpu_rate: 0,
         }
     } else {
-        let clamped = cap_percent.clamp(10, 80);
+        let clamped = cap_percent.clamp(8, 80);
         JobObjectCpuRateControlInfo {
             control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
             cpu_rate: clamped * 100,
@@ -750,6 +755,13 @@ pub fn e_core_affinity_mask() -> Option<usize> {
         }
         compute_e_core_mask(&entries)
     })
+}
+
+/// Number of hybrid E-core logical processors detected via `e_core_affinity_mask()`.
+pub fn e_core_count() -> usize {
+    e_core_affinity_mask()
+        .map(|m| m.count_ones() as usize)
+        .unwrap_or(0)
 }
 
 pub fn is_elevated() -> bool {
@@ -1058,13 +1070,25 @@ mod tests {
 
     #[test]
     fn working_set_hysteresis_and_cooldown_prevent_thrashing() {
+        // cap > 180 uses +35 MB hysteresis
         assert!(!should_empty_working_set(201, 200, None));
-        assert!(!should_empty_working_set(220, 200, None));
-        assert!(should_empty_working_set(221, 200, None));
-        assert!(!should_empty_working_set(250, 200, Some(5)));
-        assert!(should_empty_working_set(250, 200, Some(12)));
-        assert!(!should_empty_working_set(89, 80, None));
-        assert!(should_empty_working_set(91, 80, None));
+        assert!(!should_empty_working_set(235, 200, None));
+        assert!(should_empty_working_set(236, 200, None));
+        // 20s cooldown prevents SSD page-fault thrashing while keeping multi-tab RAM trimmed
+        assert!(!should_empty_working_set(260, 200, Some(12)));
+        assert!(!should_empty_working_set(260, 200, Some(19)));
+        assert!(should_empty_working_set(260, 200, Some(20)));
+        // cap <= 180 uses +25 MB hysteresis
+        assert!(!should_empty_working_set(185, 160, None));
+        assert!(should_empty_working_set(186, 160, None));
+        assert!(!should_empty_working_set(205, 180, None));
+        assert!(should_empty_working_set(206, 180, None));
+        // Hybrid 2-tier roof: always >= 360 MB safe hard ceiling so tabs cannot leak to 1 GB+
+        let hard_flags = QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE;
+        assert_eq!(working_set_roof_and_flags(160), (360, hard_flags));
+        assert_eq!(working_set_roof_and_flags(200), (360, hard_flags));
+        assert_eq!(working_set_roof_and_flags(359), (360, hard_flags));
+        assert_eq!(working_set_roof_and_flags(400), (400, hard_flags));
     }
 
     #[test]
@@ -1077,6 +1101,12 @@ mod tests {
             hybrid.push((lp, 0));
         }
         assert_eq!(compute_e_core_mask(&hybrid), Some(0xF000));
+        assert_eq!(
+            e_core_count(),
+            e_core_affinity_mask()
+                .map(|m| m.count_ones() as usize)
+                .unwrap_or(0)
+        );
 
         let homo: Vec<(u8, u8)> = (0..8u8).map(|lp| (lp, 0)).collect();
         assert_eq!(compute_e_core_mask(&homo), None);
@@ -1087,6 +1117,8 @@ mod tests {
             JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
         );
         assert_eq!(capped.cpu_rate, 1500);
+        let fair_high_tab = build_cpu_rate_info(8);
+        assert_eq!(fair_high_tab.cpu_rate, 800);
         let uncapped = build_cpu_rate_info(0);
         assert_eq!(uncapped.control_flags, 0);
         assert_eq!(uncapped.cpu_rate, 0);

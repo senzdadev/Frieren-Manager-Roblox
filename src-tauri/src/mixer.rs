@@ -244,7 +244,8 @@ pub fn apply_graphics_xml(auto: bool, level: u32) -> Result<(), String> {
     let clamped = level.clamp(1, 21);
     let saved_quality = if auto { 0 } else { clamped };
     for path in paths {
-        let xml = if path.exists() {
+        let existed = path.exists();
+        let xml = if existed {
             fs::read_to_string(&path).map_err(|e| format!("Read Roblox XML failed: {e}"))?
         } else {
             default_global_settings_xml()
@@ -257,6 +258,9 @@ pub fn apply_graphics_xml(auto: bool, level: u32) -> Result<(), String> {
             "GraphicsQualityLevel",
             &clamped.to_string(),
         );
+        if existed && patched == xml {
+            continue;
+        }
         write_xml_writable(&path, &patched)?;
     }
     Ok(())
@@ -270,12 +274,18 @@ pub fn apply_fps_xml_and_fflags(
     let target = if unlimited { 9999 } else { cap.clamp(5, 240) };
 
     for path in global_basic_settings_paths() {
-        let xml = if path.exists() {
-            fs::read_to_string(&path).unwrap_or_else(|_| default_global_settings_xml())
+        let existing_xml = if path.exists() {
+            fs::read_to_string(&path).ok()
         } else {
-            default_global_settings_xml()
+            None
         };
+        let xml = existing_xml
+            .clone()
+            .unwrap_or_else(default_global_settings_xml);
         let patched = patch_xml_tag(&xml, "int", "FramerateCap", &target.to_string());
+        if existing_xml.as_deref() == Some(patched.as_str()) {
+            continue;
+        }
         write_xml_writable(&path, &patched)?;
     }
 
@@ -342,12 +352,17 @@ pub fn write_fflags_map(
 }
 
 fn write_fflags_to_path(path: &PathBuf, flags: &Map<String, Value>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create ClientSettings dir failed: {e}"))?;
-    }
     let sanitized = sanitize_fflags_map(flags);
     let json = serde_json::to_string_pretty(&Value::Object(sanitized))
         .map_err(|e| format!("Serialize ClientAppSettings.json failed: {e}"))?;
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == json {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create ClientSettings dir failed: {e}"))?;
+    }
     fs::write(path, json).map_err(|e| format!("Write ClientAppSettings.json failed: {e}"))
 }
 

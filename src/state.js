@@ -74,7 +74,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 export const state = {
-  appInfo: { version: '1.0.4', name: 'Frieren Manager', platform: 'windows', helperReady: true, mutexHeld: true },
+  appInfo: { version: '1.0.5', name: 'Frieren Manager', platform: 'windows', helperReady: true, mutexHeld: true },
   encStatus: { locked: false, hasPassword: false, algorithm: 'AES-256-GCM + DPAPI' },
   settings: { ...DEFAULT_SETTINGS },
   accounts: [],

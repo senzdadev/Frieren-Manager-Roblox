@@ -1,7 +1,7 @@
 // Tab 1: Accounts (Tài khoản)
 // Full Boblox Manager parity + Frieren Glassmorphic Cards + Live Previews + Popovers
 
-import { invoke } from '../api.js';
+import { invoke, listen } from '../api.js';
 import { icon, arcaneRingSvg } from '../icons.js';
 import { t } from '../i18n.js';
 import { state, notify, getInstance, escapeHtml, resolveTargetSafe } from '../state.js';
@@ -167,8 +167,27 @@ function renderAccountCard(acc, idx) {
   `;
 }
 
+let circuitBreakerListenerWired = false;
+function ensureCircuitBreakerListener() {
+  if (circuitBreakerListenerWired) return;
+  circuitBreakerListenerWired = true;
+  listen('watchdog-circuit-breaker', (payload) => {
+    const count = payload?.count ?? 0;
+    const windowSecs = payload?.windowSecs ?? 60;
+    showToast({
+      kind: 'error',
+      title: t('accounts.circuitBreakerTitle'),
+      message: t('accounts.circuitBreakerDesc', { count, windowSecs }),
+      duration: 8000,
+    });
+  }).catch(() => {
+    circuitBreakerListenerWired = false;
+  });
+}
+
 export function renderAccountsTab(container) {
   if (!container) return;
+  ensureCircuitBreakerListener();
   const activeEl = document.activeElement;
   const focusId = activeEl && container.contains(activeEl) && (activeEl.id === 'global-target-input' || activeEl.id === 'accounts-search-input') ? activeEl.id : null;
   const selStart = focusId ? activeEl.selectionStart : null;
@@ -522,7 +541,7 @@ function bindAccountsEvents(container) {
     }
   });
 
-  // Quick Headless (<100MB) Toggle
+  // Quick Headless 2.0 (Ultra-Light AFK) Toggle
   container.querySelector('#quick-headless')?.addEventListener('change', async (e) => {
     const enabled = e.target.checked;
     try {
@@ -535,7 +554,9 @@ function bindAccountsEvents(container) {
       showToast({
         kind: enabled ? 'success' : 'info',
         title: t('accounts.headlessQuick'),
-        message: enabled ? '5 FPS · EcoQoS · ~80MB' : 'OFF',
+        message: enabled
+          ? `${state.settings.farmFpsCap || 12} FPS · Min ~0% GPU · ~${state.settings.ecoTargetRamMb || 160}MB`
+          : 'OFF',
       });
     } catch (err) {
       e.target.checked = !enabled;

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -216,12 +217,148 @@ pub fn build_launch_uri(
     )
 }
 
+pub fn effective_batch_stagger_ms(configured_ms: u64, batch_size: usize) -> u64 {
+    let base = configured_ms.max(1000);
+    if batch_size >= 10 {
+        base.max(4500)
+    } else if batch_size >= 6 {
+        base.max(3500)
+    } else {
+        base
+    }
+}
+
+pub fn spawn_batch_launch(
+    state: Arc<AppState>,
+    account_ids: Vec<String>,
+    place_id: Option<String>,
+    server_link: Option<String>,
+    configured_stagger_ms: u64,
+    err_prefix: &'static str,
+) {
+    if account_ids.is_empty() {
+        return;
+    }
+    let batch_gen = state.bump_batch_generation();
+    let eff_stagger = effective_batch_stagger_ms(configured_stagger_ms, account_ids.len());
+
+    tauri::async_runtime::spawn(async move {
+        if state.batch_generation() != batch_gen {
+            return;
+        }
+
+        // Post-Kill Network Cooldown: let previous Roblox UDP sessions/handles settle
+        let last_kill = state.last_kill_all_ts.load(Ordering::SeqCst);
+        if last_kill > 0 {
+            let since_kill = Utc::now().timestamp() - last_kill;
+            if (0..7).contains(&since_kill) {
+                let wait_secs = (7 - since_kill) as u64;
+                state.push_log(
+                    "LAUNCH",
+                    "info",
+                    "Waiting for previous Roblox sessions to clear after Kill All...",
+                    format!("cooldownSecs={wait_secs}"),
+                );
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                if state.batch_generation() != batch_gen {
+                    return;
+                }
+            }
+        }
+
+        for (idx, aid) in account_ids.iter().enumerate() {
+            if state.batch_generation() != batch_gen {
+                return;
+            }
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(eff_stagger)).await;
+                if state.batch_generation() != batch_gen {
+                    return;
+                }
+                wait_for_launch_cpu_guard(&state).await;
+                if state.batch_generation() != batch_gen {
+                    return;
+                }
+            }
+            if let Err(err) = launch_account_batch_item(
+                &state,
+                aid,
+                place_id.clone(),
+                server_link.clone(),
+                None,
+                true,
+            )
+            .await
+            {
+                state.push_log(
+                    "ERR",
+                    "error",
+                    format!("{err_prefix}: {err}"),
+                    format!("accountId={aid}"),
+                );
+            }
+        }
+
+        if state.batch_generation() != batch_gen {
+            return;
+        }
+        let s = state.settings.read().clone();
+        let def_mode = normalize_window_mode(&s.default_window_mode);
+        if s.auto_tile_on_launch
+            && !s.headless_mode
+            && def_mode != "hide"
+            && def_mode != "min"
+            && state.helper.is_ready()
+        {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if state.batch_generation() != batch_gen {
+                return;
+            }
+            let tile_pids: Vec<u32> = state.instances.read().values().map(|i| i.pid).collect();
+            if !tile_pids.is_empty() {
+                let _ = state
+                    .helper
+                    .tile(
+                        &tile_pids,
+                        s.tile_width,
+                        s.tile_height,
+                        s.tile_corner,
+                        s.tile_gap,
+                        false,
+                        &s.tile_mode,
+                        s.tile_monitor,
+                    )
+                    .await;
+            }
+        }
+    });
+}
+
 pub async fn launch_account(
     state: &Arc<AppState>,
     account_id: &str,
     place_id_override: Option<String>,
     server_link_override: Option<String>,
     job_id_override: Option<String>,
+) -> Result<RunningInstance, String> {
+    launch_account_batch_item(
+        state,
+        account_id,
+        place_id_override,
+        server_link_override,
+        job_id_override,
+        false,
+    )
+    .await
+}
+
+pub async fn launch_account_batch_item(
+    state: &Arc<AppState>,
+    account_id: &str,
+    place_id_override: Option<String>,
+    server_link_override: Option<String>,
+    job_id_override: Option<String>,
+    defer_tile: bool,
 ) -> Result<RunningInstance, String> {
     if state.vault.read().locked {
         return Err("Vault is locked — unlock Frieren Manager first".to_string());
@@ -358,8 +495,8 @@ pub async fn launch_account(
 
         // Wait briefly in case Roblox spawns a secondary client process
         if state.helper.is_ready() {
-            for _ in 0..8 {
-                tokio::time::sleep(Duration::from_millis(350)).await;
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(400)).await;
                 if let Ok(after) = state.helper.pids().await {
                     if after.contains(&direct_pid) && !excluded_pids.contains(&direct_pid) {
                         resolved_pid = direct_pid;
@@ -389,7 +526,7 @@ pub async fn launch_account(
         resolved_pid
     };
 
-    // Immediately lock working-set RAM from launch (400 MB boot ceiling / Headless cap)
+    // Immediately apply the 400 MB safe boot roof for RAM Lock / Headless 2.0 to stop 2 GB boot spikes
     if settings.ram_lock_enabled || settings.headless_mode {
         if let Some(cap_mb) =
             governor::effective_ram_cap_mb(&settings, account.ram_limit_mb, false, 0)
@@ -440,8 +577,11 @@ pub async fn launch_account(
     let st = Arc::clone(state);
     let acc_id = account.id.clone();
     let cpu_prio = account.cpu_priority.clone();
+    let headless_at_launch = settings.headless_mode;
     let acc_mode = normalize_window_mode(&account.window_mode);
-    let win_mode = if acc_mode != "normal" {
+    let win_mode = if headless_at_launch {
+        "small".to_string()
+    } else if acc_mode != "normal" {
         acc_mode.to_string()
     } else {
         normalize_window_mode(&settings.default_window_mode).to_string()
@@ -483,16 +623,23 @@ pub async fn launch_account(
                 }
 
                 if !applied_mode {
+                    // In Headless mode, shrink to 240x160 immediately so D3D11/game join finishes
+                    // cleanly without occluded-window freezes; governor minimizes after 45s boot grace.
+                    let (target_mode, req_w, req_h) = if s_now.headless_mode || headless_at_launch {
+                        ("small", 240, 160)
+                    } else {
+                        (win_mode.as_str(), s_now.tile_width, s_now.tile_height)
+                    };
                     let ok = st
                         .helper
-                        .window_action(pid, &win_mode, Some(s_now.tile_width), Some(s_now.tile_height))
+                        .window_action(pid, target_mode, Some(req_w), Some(req_h))
                         .await
                         .unwrap_or(false);
                     if ok {
                         applied_mode = true;
                         if let Some(inst) = st.instances.write().get_mut(&acc_id) {
-                            inst.hidden = win_mode == "hide";
-                            inst.minimized = win_mode == "min" || win_mode == "hide";
+                            inst.hidden = target_mode == "hide";
+                            inst.minimized = target_mode == "min" || target_mode == "hide";
                         }
                         st.emit_instances();
                     }
@@ -503,7 +650,12 @@ pub async fn launch_account(
 
             let s = st.settings.read().clone();
             let _ = st.helper.set_volume(s.master_volume).await;
-            if s.auto_tile_on_launch && win_mode != "hide" && win_mode != "min" {
+            if !defer_tile
+                && s.auto_tile_on_launch
+                && !s.headless_mode
+                && win_mode != "hide"
+                && win_mode != "min"
+            {
                 let tile_pids: Vec<u32> = if s.tile_mode.eq_ignore_ascii_case("fixed") {
                     vec![pid]
                 } else {
@@ -531,11 +683,15 @@ pub async fn launch_account(
 
 pub async fn wait_for_launch_cpu_guard(state: &Arc<AppState>) {
     let guard_pct = state.settings.read().launch_cpu_guard_percent.clamp(50, 99) as f64;
+    let initial_kill_ts = state.last_kill_all_ts.load(Ordering::SeqCst);
     let mut waited_ms = 0u64;
-    while waited_ms < 15_000 {
+    while waited_ms < 35_000 {
+        if state.last_kill_all_ts.load(Ordering::SeqCst) != initial_kill_ts {
+            return;
+        }
         let cpu = state.sampler.lock().sample_cpu_percent();
         let (ram_pct, _, _) = sysstats::sample_memory();
-        if cpu <= guard_pct && ram_pct <= 92.0 {
+        if cpu <= guard_pct && ram_pct <= 88.0 {
             return;
         }
         if waited_ms == 0 {
@@ -543,11 +699,11 @@ pub async fn wait_for_launch_cpu_guard(state: &Arc<AppState>) {
                 "SYSTEM",
                 "info",
                 format!("Smart launch pacing: pausing next launch (CPU {cpu:.0}%, RAM {ram_pct:.0}%)"),
-                format!("threshold={guard_pct:.0}%"),
+                format!("threshold=CPU<={guard_pct:.0}% RAM<=88%"),
             );
         }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        waited_ms += 1500;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        waited_ms += 2000;
     }
 }
 
@@ -674,5 +830,16 @@ mod tests {
         // When direct PID is present and not excluded, prefer it directly
         let picked_direct = select_spawned_pid(400, &after, &excluded, spawn_t, &times);
         assert_eq!(picked_direct, 400);
+    }
+
+    #[test]
+    fn enforces_safe_batch_stagger_floors_by_batch_size() {
+        assert_eq!(effective_batch_stagger_ms(500, 3), 1000);
+        assert_eq!(effective_batch_stagger_ms(2000, 5), 2000);
+        assert_eq!(effective_batch_stagger_ms(2000, 6), 3500);
+        assert_eq!(effective_batch_stagger_ms(4000, 6), 4000);
+        assert_eq!(effective_batch_stagger_ms(3000, 10), 4500);
+        assert_eq!(effective_batch_stagger_ms(3000, 13), 4500);
+        assert_eq!(effective_batch_stagger_ms(6000, 13), 6000);
     }
 }

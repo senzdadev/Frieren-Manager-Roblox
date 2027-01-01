@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ptr::null;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -450,8 +451,9 @@ pub async fn settings_save(
         .map_err(|e| format!("Invalid settings patch: {e}"))?;
     next.default_window_mode = normalize_window_mode(&next.default_window_mode).to_string();
     next.ram_lock_mb = next.ram_lock_mb.clamp(200, 400);
+    next.eco_target_ram_mb = next.eco_target_ram_mb.clamp(120, 400);
     if next.bg_cpu_cap_percent > 0 {
-        next.bg_cpu_cap_percent = next.bg_cpu_cap_percent.clamp(10, 80);
+        next.bg_cpu_cap_percent = next.bg_cpu_cap_percent.clamp(8, 80);
     }
     if next.auto_minimize_bg_sec > 0 {
         next.auto_minimize_bg_sec = next.auto_minimize_bg_sec.clamp(30, 300);
@@ -976,21 +978,16 @@ pub async fn groups_launch(
     } else {
         Some(group.server_link.clone())
     };
-    let stagger = group.stagger_ms.max(500);
+    let stagger = group.stagger_ms;
 
-    tokio::spawn(async move {
-        for (idx, aid) in group.account_ids.iter().enumerate() {
-            if idx > 0 {
-                tokio::time::sleep(Duration::from_millis(stagger)).await;
-                launcher::wait_for_launch_cpu_guard(&st).await;
-            }
-            if let Err(err) =
-                launcher::launch_account(&st, aid, place.clone(), link.clone(), None).await
-            {
-                st.push_log("ERR", "error", format!("Group launch failed: {err}"), format!("accountId={aid}"));
-            }
-        }
-    });
+    launcher::spawn_batch_launch(
+        st,
+        group.account_ids,
+        place,
+        link,
+        stagger,
+        "Group launch failed",
+    );
 
     Ok(LaunchedResponse { launched: count })
 }
@@ -1049,23 +1046,17 @@ pub async fn roblox_launch_many(
     server_link: Option<String>,
 ) -> Result<QueuedResponse, String> {
     let queued = account_ids.len();
-    let stagger = state.settings.read().launch_stagger_ms.max(500);
+    let stagger = state.settings.read().launch_stagger_ms;
     let st = Arc::clone(&*state);
 
-    tokio::spawn(async move {
-        for (idx, aid) in account_ids.iter().enumerate() {
-            if idx > 0 {
-                tokio::time::sleep(Duration::from_millis(stagger)).await;
-                launcher::wait_for_launch_cpu_guard(&st).await;
-            }
-            if let Err(err) =
-                launcher::launch_account(&st, aid, place_id.clone(), server_link.clone(), None)
-                    .await
-            {
-                st.push_log("ERR", "error", format!("Batch launch failed: {err}"), format!("accountId={aid}"));
-            }
-        }
-    });
+    launcher::spawn_batch_launch(
+        st,
+        account_ids,
+        place_id,
+        server_link,
+        stagger,
+        "Batch launch failed",
+    );
 
     Ok(QueuedResponse { queued })
 }
@@ -1095,8 +1086,21 @@ pub fn roblox_stop_one(state: State<'_, Arc<AppState>>, account_id: String) -> R
     Ok(())
 }
 
-#[tauri::command]
-pub async fn roblox_kill_all(state: State<'_, Arc<AppState>>) -> Result<KilledResponse, String> {
+pub async fn kill_all_instances(state: &Arc<AppState>) -> usize {
+    // Immediately cancel any in-flight Launch All / Group Launch batch
+    state.bump_batch_generation();
+    state
+        .last_kill_all_ts
+        .store(Utc::now().timestamp(), Ordering::SeqCst);
+
+    // Cancel every sleeping watchdog auto-relaunch across all accounts and reset retry/breaker history
+    let all_account_ids: Vec<String> = state.accounts.read().iter().map(|a| a.id.clone()).collect();
+    for aid in all_account_ids {
+        state.bump_account_generation(&aid);
+    }
+    state.relaunch_history.lock().clear();
+    state.recent_incident_ts.lock().clear();
+
     let mut killed = 0usize;
     let mut killed_pids = std::collections::HashSet::new();
 
@@ -1113,6 +1117,8 @@ pub async fn roblox_kill_all(state: State<'_, Arc<AppState>>) -> Result<KilledRe
         }
     }
 
+    state.emit_instances();
+
     if state.helper.is_ready() {
         if let Ok(all_pids) = state.helper.pids().await {
             for pid in all_pids {
@@ -1121,11 +1127,18 @@ pub async fn roblox_kill_all(state: State<'_, Arc<AppState>>) -> Result<KilledRe
                 }
             }
         }
+        // Let Windows finish tearing down killed process handles before unlocking RobloxCookies.dat
+        tokio::time::sleep(Duration::from_millis(400)).await;
         let _ = state.helper.set_signin_lock(false).await;
     }
 
-    state.emit_instances();
     state.push_log("LAUNCH", "warn", format!("Killed {killed} Roblox instance(s)"), "");
+    killed
+}
+
+#[tauri::command]
+pub async fn roblox_kill_all(state: State<'_, Arc<AppState>>) -> Result<KilledResponse, String> {
+    let killed = kill_all_instances(&state).await;
     Ok(KilledResponse { killed })
 }
 

@@ -73,41 +73,23 @@ fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
             }
             "launch_all" => {
                 let st = Arc::clone(&state);
-                tauri::async_runtime::spawn(async move {
-                    if st.vault.read().locked {
-                        return;
-                    }
+                if !st.vault.read().locked {
                     let ids: Vec<String> = st.accounts.read().iter().map(|a| a.id.clone()).collect();
-                    let stagger = st.settings.read().launch_stagger_ms.max(500);
-                    for (idx, aid) in ids.iter().enumerate() {
-                        if idx > 0 {
-                            tokio::time::sleep(Duration::from_millis(stagger)).await;
-                        }
-                        let _ = launcher::launch_account(&st, aid, None, None, None).await;
-                    }
-                });
+                    let stagger = st.settings.read().launch_stagger_ms;
+                    launcher::spawn_batch_launch(
+                        st,
+                        ids,
+                        None,
+                        None,
+                        stagger,
+                        "Batch launch failed",
+                    );
+                }
             }
             "kill_all" => {
                 let st = Arc::clone(&state);
                 tauri::async_runtime::spawn(async move {
-                    {
-                        let mut instances = st.instances.write();
-                        let mut stops = st.intentional_stops.lock();
-                        for (aid, inst) in instances.drain() {
-                            st.bump_account_generation(&aid);
-                            stops.insert(aid);
-                            let _ = sysstats::terminate_process(inst.pid);
-                        }
-                    }
-                    st.emit_instances();
-                    if st.helper.is_ready() {
-                        if let Ok(pids) = st.helper.pids().await {
-                            for pid in pids {
-                                let _ = sysstats::terminate_process(pid);
-                            }
-                        }
-                        let _ = st.helper.set_signin_lock(false).await;
-                    }
+                    let _ = commands::kill_all_instances(&st).await;
                 });
             }
             "quit" => {
@@ -439,8 +421,8 @@ fn handle_pid_reconciliation(state: &Arc<AppState>, live_pids: &[u32]) {
     {
         let mut instances = state.instances.write();
         instances.retain(|aid, inst| {
-            // Give freshly launched processes a 5-second grace window before declaring gone
-            if !live_set.contains(&inst.pid) && now - inst.started_at > 5 {
+            // Give freshly launched processes a 15-second grace window before declaring gone
+            if !live_set.contains(&inst.pid) && now - inst.started_at > 15 {
                 exited_accounts.push(aid.clone());
                 false
             } else {

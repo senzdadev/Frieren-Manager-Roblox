@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -15,6 +15,17 @@ use crate::sysstats;
 use crate::tracking;
 
 const RETRY_WINDOW_SECS: i64 = 600; // 10 minutes
+pub const FREEZE_BOOT_GRACE_SECS: i64 = 90;
+pub const CIRCUIT_BREAKER_WINDOW_SECS: i64 = 45;
+pub const CIRCUIT_BREAKER_THRESHOLD: usize = 4;
+
+/// Global mass-crash circuit breaker: retains timestamps within `CIRCUIT_BREAKER_WINDOW_SECS`,
+/// records `now_secs`, and trips when incidents in the window reach `CIRCUIT_BREAKER_THRESHOLD`.
+pub fn should_trip_circuit_breaker(recent: &mut Vec<i64>, now_secs: i64) -> bool {
+    recent.retain(|&ts| now_secs - ts <= CIRCUIT_BREAKER_WINDOW_SECS);
+    recent.push(now_secs);
+    recent.len() >= CIRCUIT_BREAKER_THRESHOLD
+}
 
 /// Pure disconnect/kick pattern detector for Roblox Player log tails.
 /// Deliberately excludes normal in-game teleport messages like `Client:Disconnect`.
@@ -40,15 +51,31 @@ pub fn detect_disconnect_in_log(tail: &str) -> Option<String> {
     None
 }
 
+fn log_has_explicit_userid(log_head: &str) -> bool {
+    for marker in ["userid:", "UserId%22%3a"] {
+        let mut rest = log_head;
+        while let Some(pos) = rest.find(marker) {
+            let after = &rest[pos + marker.len()..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() && digits.chars().any(|c| c != '0') {
+                return true;
+            }
+            rest = after;
+        }
+    }
+    false
+}
+
 /// Match a Roblox Player log file to the running instance it belongs to,
 /// enforcing that the log belongs to the current session (`log_modified_sec >= started_at`
-/// and `log_created_sec >= started_at - 15`) before checking `userid:` or closest launch time.
+/// and `log_created_sec >= started_at - 15`) before checking `userid:` or unambiguous launch time.
 pub fn match_log_instance(
     running: &[(String, u32, i64, u64)], // (account_id, pid, started_at, user_id)
     log_head: &str,
     log_created_sec: i64,
     log_modified_sec: i64,
 ) -> Option<(String, u32)> {
+    // 1. Exact userId match within the current session window
     for (aid, pid, started, uid) in running {
         if log_modified_sec < *started || log_created_sec < *started - 15 {
             continue;
@@ -62,11 +89,46 @@ pub fn match_log_instance(
         }
     }
 
-    running
+    // If the log already records a non-zero userid that matched no running tab, it belongs
+    // to an exited or external account — never fall back to killing a healthy sibling tab.
+    if running.iter().all(|(_, _, _, uid)| *uid > 0) && log_has_explicit_userid(log_head) {
+        return None;
+    }
+
+    let eligible: Vec<&(String, u32, i64, u64)> = running
         .iter()
-        .filter(|(_, _, started, _)| log_modified_sec >= *started && log_created_sec >= *started - 15)
-        .min_by_key(|(_, _, started, _)| (log_created_sec - *started).abs())
-        .map(|(aid, pid, _, _)| (aid.clone(), *pid))
+        .filter(|(_, _, started, _)| {
+            log_modified_sec >= *started && log_created_sec >= *started - 15
+        })
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+
+    // 2. Timestamp fallback is only permitted when a single tab is running, or when the
+    //    closest tab started within 4s of log creation and no sibling started within 12s.
+    if running.len() == 1 {
+        let (aid, pid, _, _) = eligible[0];
+        return Some((aid.clone(), *pid));
+    }
+
+    let best = eligible
+        .iter()
+        .min_by_key(|(_, _, started, _)| (log_created_sec - *started).abs())?;
+    let best_delta = (log_created_sec - best.2).abs();
+    if best_delta > 4 {
+        return None;
+    }
+
+    let near_siblings = running
+        .iter()
+        .filter(|(_, _, started, _)| (log_created_sec - *started).abs() <= 12)
+        .count();
+    if near_siblings > 1 {
+        return None;
+    }
+
+    Some((best.0.clone(), best.1))
 }
 
 /// Pure exponential backoff + 10-minute sliding retry cap calculator.
@@ -110,15 +172,25 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                     continue;
                 }
 
+                let now = Utc::now().timestamp();
                 let running: Vec<(String, u32)> = st
                     .instances
                     .read()
                     .values()
-                    .filter(|i| !i.minimized && !i.hidden)
+                    .filter(|i| {
+                        !i.minimized
+                            && !i.hidden
+                            && (now - i.started_at) >= FREEZE_BOOT_GRACE_SECS
+                    })
                     .map(|i| (i.account_id.clone(), i.pid))
                     .collect();
                 if running.is_empty() {
                     hung_secs.clear();
+                    continue;
+                }
+
+                // Skip accumulating freeze seconds while another tab is actively launching or RAM is saturated
+                if st.launch_mutex.try_lock().is_err() || sysstats::sample_memory().0 > 93.0 {
                     continue;
                 }
 
@@ -165,6 +237,7 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
         tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(8));
             let mut seen_offsets: HashMap<PathBuf, u64> = HashMap::new();
+            let mut triggered_logs: HashSet<PathBuf> = HashSet::new();
 
             loop {
                 interval.tick().await;
@@ -173,7 +246,7 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                     continue;
                 }
 
-                let running: Vec<(String, u32, i64, u64)> = {
+                let mut running: Vec<(String, u32, i64, u64)> = {
                     let accounts = st.accounts.read();
                     st.instances
                         .read()
@@ -205,6 +278,9 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
 
                 for entry in entries.flatten() {
                     let path = entry.path();
+                    if triggered_logs.contains(&path) {
+                        continue;
+                    }
                     let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
@@ -240,7 +316,7 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                         continue;
                     }
 
-                    let head = read_log_head(&path, 48 * 1024);
+                    let head = read_log_head(&path, 256 * 1024);
                     let Some((aid, pid)) =
                         match_log_instance(&running, &head, created_sec, modified_sec)
                     else {
@@ -250,6 +326,16 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                     if let Some(tail) = read_log_tail(&path, prev_offset, 8192) {
                         seen_offsets.insert(path.clone(), file_len);
                         if let Some(reason) = detect_disconnect_in_log(&tail) {
+                            triggered_logs.insert(path.clone());
+                            let still_live = st
+                                .instances
+                                .read()
+                                .get(&aid)
+                                .map(|i| i.pid == pid)
+                                .unwrap_or(false);
+                            if !still_live {
+                                continue;
+                            }
                             if let Some(inst) = st.instances.write().get_mut(&aid) {
                                 inst.health = "disconnected".to_string();
                                 inst.last_crash_reason = reason.clone();
@@ -257,6 +343,7 @@ pub fn spawn_watchdog_services(state: Arc<AppState>) {
                             st.emit_instances();
                             let _ = sysstats::terminate_process(pid);
                             st.instances.write().remove(&aid);
+                            running.retain(|(id, _, _, _)| id != &aid);
                             st.emit_instances();
                             handle_incident(&st, &aid, "disconnect", &reason).await;
                         }
@@ -283,7 +370,30 @@ pub async fn handle_incident(state: &Arc<AppState>, account_id: &str, kind: &str
     let should_relaunch = settings.auto_relaunch || acc.auto_relaunch;
     let now = Utc::now().timestamp();
 
-    let plan = if should_relaunch {
+    let (circuit_tripped, recent_count) = {
+        let mut recent = state.recent_incident_ts.lock();
+        let tripped = should_trip_circuit_breaker(&mut recent, now);
+        (tripped, recent.len())
+    };
+    if circuit_tripped {
+        state.push_log(
+            "LAUNCH",
+            "warn",
+            "Mass crash circuit breaker tripped (>=4 incidents in 45s) — pausing auto-relaunch to prevent crash loop",
+            format!("count={recent_count} windowSecs={CIRCUIT_BREAKER_WINDOW_SECS}"),
+        );
+        if let Some(handle) = state.app_handle.read().as_ref() {
+            let _ = handle.emit(
+                "watchdog-circuit-breaker",
+                json!({
+                    "count": recent_count,
+                    "windowSecs": CIRCUIT_BREAKER_WINDOW_SECS,
+                }),
+            );
+        }
+    }
+
+    let plan = if should_relaunch && !circuit_tripped {
         let mut hist = state.relaunch_history.lock();
         let list = hist.entry(account_id.to_string()).or_default();
         plan_relaunch_backoff(
@@ -324,6 +434,8 @@ pub async fn handle_incident(state: &Arc<AppState>, account_id: &str, kind: &str
             reason,
             if relaunching {
                 format!("relaunching in {delay_secs}s, attempt #{attempt}")
+            } else if circuit_tripped {
+                "paused by mass-crash circuit breaker".to_string()
             } else {
                 "auto-relaunch off or retry cap reached".to_string()
             }
@@ -380,6 +492,16 @@ pub async fn handle_incident(state: &Arc<AppState>, account_id: &str, kind: &str
             if st.account_generation(&aid) != scheduled_gen {
                 return;
             }
+            let Ok(_permit) = st.relaunch_semaphore.acquire().await else {
+                return;
+            };
+            if st.account_generation(&aid) != scheduled_gen {
+                return;
+            }
+            launcher::wait_for_launch_cpu_guard(&st).await;
+            if st.account_generation(&aid) != scheduled_gen {
+                return;
+            }
             if let Err(err) = launcher::launch_account(&st, &aid, None, None, None).await {
                 st.push_log(
                     "ERR",
@@ -388,6 +510,8 @@ pub async fn handle_incident(state: &Arc<AppState>, account_id: &str, kind: &str
                     format!("accountId={aid}"),
                 );
             }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(_permit);
         });
     }
 }
@@ -496,5 +620,46 @@ mod tests {
         let gen3 = state.bump_account_generation("acc-1");
         assert_eq!(state.account_generation("acc-1"), gen3);
         assert!(!state.intentional_stops.lock().contains("acc-1"));
+    }
+
+    #[test]
+    fn refuses_ambiguous_sibling_fallback_without_userid() {
+        // Two tabs launched 4s apart — without userid in head, must NOT guess and kill a sibling
+        let close_tabs = vec![
+            ("acc-1".to_string(), 101, 1000, 11111),
+            ("acc-2".to_string(), 102, 1004, 22222),
+        ];
+        assert_eq!(match_log_instance(&close_tabs, "no userid yet", 1001, 1200), None);
+        assert_eq!(match_log_instance(&close_tabs, "no userid yet", 1005, 1200), None);
+
+        // Two tabs spaced apart, but log creation is >4s away from any tab -> refuse fallback
+        let spaced_tabs = vec![
+            ("acc-1".to_string(), 101, 1000, 11111),
+            ("acc-2".to_string(), 102, 1030, 22222),
+        ];
+        assert_eq!(match_log_instance(&spaced_tabs, "no userid yet", 1010, 1200), None);
+
+        // Single tab running: allows fallback when userid absent, refuses when log explicitly names another userid
+        let single = vec![("acc-2".to_string(), 102, 1004, 22222)];
+        assert_eq!(
+            match_log_instance(&single, "no userid yet", 1005, 1200),
+            Some(("acc-2".to_string(), 102))
+        );
+        assert_eq!(
+            match_log_instance(&single, "userid:11111 Error Code: 277", 1001, 1200),
+            None
+        );
+    }
+
+    #[test]
+    fn circuit_breaker_trips_at_threshold_and_resets_after_window() {
+        let mut recent = Vec::new();
+        let t0 = 50_000;
+        assert!(!should_trip_circuit_breaker(&mut recent, t0));
+        assert!(!should_trip_circuit_breaker(&mut recent, t0 + 10));
+        assert!(!should_trip_circuit_breaker(&mut recent, t0 + 20));
+        assert!(should_trip_circuit_breaker(&mut recent, t0 + 30));
+        // Once the 45s window passes, old incidents age out and breaker resets
+        assert!(!should_trip_circuit_breaker(&mut recent, t0 + 30 + CIRCUIT_BREAKER_WINDOW_SECS + 1));
     }
 }

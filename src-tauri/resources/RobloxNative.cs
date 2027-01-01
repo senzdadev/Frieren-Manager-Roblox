@@ -176,9 +176,11 @@ internal static class Daemon
         }
         finally
         {
-            StopWorkers();
-            SignInLock.Apply(false);
+            // Restore hidden windows & release cookie lock FIRST before joining workers (up to 7s),
+            // so Rust's shutdown timeout never strands hidden windows invisibly.
             HiddenWindows.ShowAll();
+            SignInLock.Apply(false);
+            StopWorkers();
         }
         return 0;
     }
@@ -812,7 +814,6 @@ internal static class MutexHolder
                     Acquire();
                     SlowPart();
                 }
-                else if (_event == null) SlowPart();
             }
             catch (Exception ex) { Protocol.Warn("MutexHolder: " + ex.Message); }
 
@@ -979,7 +980,7 @@ internal static class HandleCloser
             }
             finally
             {
-                _table.Trim();
+                if (_table.Size > (32 << 20)) _table.Trim();
             }
         }
     }
@@ -998,6 +999,7 @@ internal static class HandleCloser
 
             for (long i = 0; i < count; i++)
             {
+                if (targets.Count == 0) break;
                 IntPtr entry = new IntPtr(entries + i * EntrySize);
 
                 int pid = (int)Marshal.ReadIntPtr(entry, PidOffset).ToInt64();
@@ -1017,15 +1019,14 @@ internal static class HandleCloser
                     continue;
                 try
                 {
-                    if (!typeKnown)
-                    {
-                        string typeName = QueryUnicodeString(local, ObjectTypeInformation);
-                        if (typeName == null) continue;
-                        mayCarryName = typeName == "Event" || typeName == "Mutant" || typeName == "Semaphore";
-                        if (TypeIndexOfLastQuery() == typeIndex)
-                            _typeMayCarryName[typeIndex] = mayCarryName;
-                        if (!mayCarryName) continue;
-                    }
+                    // Always verify the duplicated handle's real kernel type before ObjectNameInformation
+                    // to prevent TOCTOU deadlocks on recycled synchronous Named Pipe handles.
+                    string typeName = QueryUnicodeString(local, ObjectTypeInformation);
+                    if (typeName == null) continue;
+                    bool isValidType = typeName == "Event" || (includeMutex && typeName == "Mutant");
+                    if (!typeKnown && TypeIndexOfLastQuery() == typeIndex)
+                        _typeMayCarryName[typeIndex] = (typeName == "Event" || typeName == "Mutant");
+                    if (!isValidType) continue;
 
                     string name = QueryUnicodeString(local, ObjectNameInformation);
                     if (name == null) continue;
@@ -1035,7 +1036,10 @@ internal static class HandleCloser
 
                     IntPtr ignored;
                     if (DuplicateHandle(process, sourceHandle, IntPtr.Zero, out ignored, 0, false, DUPLICATE_CLOSE_SOURCE))
+                    {
                         closed++;
+                        if (!includeMutex) targets.Remove(pid);
+                    }
                 }
                 finally { CloseHandle(local); }
             }
@@ -1377,10 +1381,11 @@ internal static class WindowFocus
         }
     }
 
-    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
     const uint SMTO_ABORTIFHUNG = 0x0002;
+    const int ERROR_TIMEOUT = 1460;
 
     public static uint ForegroundPid()
     {
@@ -1398,8 +1403,9 @@ internal static class WindowFocus
         if (hwnd == IntPtr.Zero) return false;
         if (IsHungAppWindow(hwnd)) return true;
         IntPtr result;
-        IntPtr ok = SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1500, out result);
-        return ok == IntPtr.Zero;
+        IntPtr ok = SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 400, out result);
+        if (ok != IntPtr.Zero) return false;
+        return Marshal.GetLastWin32Error() == ERROR_TIMEOUT;
     }
 
     public static IntPtr LargestWindowOf(int targetPid)
@@ -1543,26 +1549,29 @@ internal static class HiddenWindows
     public static bool Hide(int pid)
     {
         lock (WindowFocus.Gate)
-        lock (_lock)
         {
             IntPtr h = WindowFocus.LargestWindowOf(pid);
             if (h == IntPtr.Zero)
             {
-                IntPtr known = Valid(pid);
-                if (known == IntPtr.Zero)
+                lock (_lock)
                 {
-                    known = FindStranded(pid);
-                    if (known != IntPtr.Zero) _byPid[pid] = known;
+                    IntPtr known = Valid(pid);
+                    if (known == IntPtr.Zero)
+                    {
+                        known = FindStranded(pid);
+                        if (known != IntPtr.Zero) _byPid[pid] = known;
+                    }
+                    return known != IntPtr.Zero && !IsWindowVisible(known);
                 }
-                return known != IntPtr.Zero && !IsWindowVisible(known);
             }
+            if (WindowFocus.IsHungAppWindow(h)) return false;
             if (!WindowFocus.IsIconic(h))
             {
                 WindowFocus.ShowWindow(h, SW_SHOWMINNOACTIVE);
-                Thread.Sleep(120);
+                Thread.Sleep(80);
             }
             WindowFocus.ShowWindow(h, SW_HIDE);
-            _byPid[pid] = h;
+            lock (_lock) _byPid[pid] = h;
             return true;
         }
     }
@@ -1579,7 +1588,7 @@ internal static class HiddenWindows
             }
             if (h == IntPtr.Zero) h = WindowFocus.LargestWindowOf(pid);
             if (h == IntPtr.Zero) h = FindStranded(pid);
-            if (h == IntPtr.Zero) return false;
+            if (h == IntPtr.Zero || WindowFocus.IsHungAppWindow(h)) return false;
             if (WindowFocus.IsIconic(h) || !IsWindowVisible(h))
                 WindowFocus.ShowWindow(h, WindowFocus.SW_RESTORE);
             WindowFocus.TryForeground(h);
@@ -1598,7 +1607,7 @@ internal static class HiddenWindows
                 _byPid.Remove(pid);
             }
             if (h == IntPtr.Zero) h = FindStranded(pid);
-            if (h == IntPtr.Zero) return false;
+            if (h == IntPtr.Zero || WindowFocus.IsHungAppWindow(h)) return false;
             WindowFocus.ShowWindow(h, SW_SHOWMINNOACTIVE);
             return true;
         }
@@ -1612,6 +1621,7 @@ internal static class HiddenWindows
             {
                 if (windows.ContainsKey((uint)pid)) continue;
                 IntPtr h = Valid(pid);
+                if (h == IntPtr.Zero) h = FindStranded(pid);
                 if (h != IntPtr.Zero) windows[(uint)pid] = h;
             }
         }
@@ -1621,19 +1631,21 @@ internal static class HiddenWindows
     {
         bool ours;
         lock (_lock) ours = _byPid.ContainsValue(hWnd);
-        if (!ours || !IsWindow(hWnd)) return;
+        if (!ours || !IsWindow(hWnd) || WindowFocus.IsHungAppWindow(hWnd)) return;
         if (!WindowFocus.IsIconic(hWnd)) WindowFocus.ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
         WindowFocus.ShowWindow(hWnd, SW_HIDE);
     }
 
     public static void ShowAll()
     {
+        List<IntPtr> toShow;
         lock (_lock)
         {
-            foreach (var kv in _byPid)
-                if (IsWindow(kv.Value)) WindowFocus.ShowWindow(kv.Value, SW_SHOWMINNOACTIVE);
+            toShow = new List<IntPtr>(_byPid.Values);
             _byPid.Clear();
         }
+        foreach (IntPtr h in toShow)
+            if (IsWindow(h) && !WindowFocus.IsHungAppWindow(h)) WindowFocus.ShowWindow(h, SW_SHOWMINNOACTIVE);
     }
 }
 
@@ -1723,37 +1735,40 @@ internal static class AntiAfk
                        Dictionary<uint, int> failures, Stopwatch clock, long deadlineMs, byte vk, byte scan,
                        Random rng, Action<uint> onTap, Action<uint> onStuck, WaitHandle stop)
     {
-        lock (WindowFocus.Gate)
+        // Release WindowFocus.Gate between tabs so 13-tab Anti-AFK never starves UI window actions
+        foreach (uint pid in due)
         {
-            IntPtr originalFg = WindowFocus.GetForegroundWindow();
-            try
+            if (stop.WaitOne(0)) break;
+            IntPtr target = windows[pid];
+            if (WindowFocus.IsHungAppWindow(target))
             {
-                foreach (uint pid in due)
-                {
-                    if (stop.WaitOne(0)) break;
-                    bool tapped = TapWindow(windows[pid], vk, scan, rng);
-                    long t = clock.ElapsedMilliseconds;
-                    lastReset[pid] = tapped
-                        ? (t - JitterAdvanceMs(deadlineMs, rng))
-                        : (t - Math.Max(0, deadlineMs - RetryAfterFailMs));
-                    if (tapped)
-                    {
-                        failures[pid] = 0;
-                        if (onTap != null) onTap(pid);
-                    }
-                    else
-                    {
-                        int count;
-                        failures.TryGetValue(pid, out count);
-                        failures[pid] = ++count;
-                        if (count % ReportEveryFailures == 0 && onStuck != null) onStuck(pid);
-                    }
-                }
+                lastReset[pid] = clock.ElapsedMilliseconds - Math.Max(0, deadlineMs - RetryAfterFailMs);
+                continue;
             }
-            finally
+            bool tapped;
+            lock (WindowFocus.Gate)
             {
-                WindowFocus.RestoreForeground(originalFg);
+                IntPtr originalFg = WindowFocus.GetForegroundWindow();
+                try { tapped = TapWindow(target, vk, scan, rng); }
+                finally { WindowFocus.RestoreForeground(originalFg); }
             }
+            long t = clock.ElapsedMilliseconds;
+            lastReset[pid] = tapped
+                ? (t - JitterAdvanceMs(deadlineMs, rng))
+                : (t - Math.Max(0, deadlineMs - RetryAfterFailMs));
+            if (tapped)
+            {
+                failures[pid] = 0;
+                if (onTap != null) onTap(pid);
+            }
+            else
+            {
+                int count;
+                failures.TryGetValue(pid, out count);
+                failures[pid] = ++count;
+                if (count % ReportEveryFailures == 0 && onStuck != null) onStuck(pid);
+            }
+            if (due.Count > 1 && stop.WaitOne(250)) break;
         }
     }
 
@@ -1764,6 +1779,7 @@ internal static class AntiAfk
 
     static bool TapWindow(IntPtr hWnd, byte vk, byte scan, Random rng)
     {
+        if (WindowFocus.IsHungAppWindow(hWnd)) return false;
         bool wasMinimised = WindowFocus.IsIconic(hWnd);
         WindowFocus.QuietWindow quiet = null;
         try
@@ -1786,7 +1802,7 @@ internal static class AntiAfk
         finally
         {
             if (quiet != null) WindowFocus.PutBack(quiet);
-            else if (wasMinimised) WindowFocus.ShowWindow(hWnd, WindowFocus.SW_MINIMIZE);
+            else if (wasMinimised && !WindowFocus.IsHungAppWindow(hWnd)) WindowFocus.ShowWindow(hWnd, WindowFocus.SW_MINIMIZE);
             HiddenWindows.HideAgainIfHidden(hWnd);
         }
     }
@@ -1956,15 +1972,19 @@ internal static class WindowLayout
     static void FreeResize(IntPtr hwnd, int x, int y, int w, int h, bool keepPlace)
     {
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE | (keepPlace ? SWP_NOMOVE : 0);
-        // Try plain SetWindowPos first; only fall back to WS_POPUP borderless trick when Roblox min-track clamps size
-        SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags);
-        RECT after;
-        if (GetWindowRect(hwnd, out after))
+        // Roblox clamps standard window resize at ~800x600; skip the futile first SetWindowPos
+        // for smaller grid cells (e.g. 13-tab grids) to save an extra D3D11 ResizeBuffers stall.
+        if (w >= 820 && h >= 640)
         {
-            int aw = after.Right - after.Left;
-            int ah = after.Bottom - after.Top;
-            if (Math.Abs(aw - w) <= 4 && Math.Abs(ah - h) <= 4)
-                return;
+            SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags);
+            RECT after;
+            if (GetWindowRect(hwnd, out after))
+            {
+                int aw = after.Right - after.Left;
+                int ah = after.Bottom - after.Top;
+                if (Math.Abs(aw - w) <= 4 && Math.Abs(ah - h) <= 4)
+                    return;
+            }
         }
         long style = StyleOf(hwnd);
         SetStyle(hwnd, Borderless(style));
@@ -2027,6 +2047,12 @@ internal static class WindowLayout
         int clientW = Math.Max(100, outerW - frameW);
         int clientH = Math.Max(65, outerH - frameH);
         int x = seenLeft - insetL, y = seenTop - insetT;
+        int curW = win.Right - win.Left, curH = win.Bottom - win.Top;
+        if (Math.Abs(win.Left - x) <= 4 && Math.Abs(win.Top - y) <= 4 && Math.Abs(curW - outerW) <= 4 && Math.Abs(curH - outerH) <= 4)
+        {
+            _kept[h] = new int[] { clientW, clientH };
+            return true;
+        }
         FreeResize(h, x, y, outerW, outerH, false);
 
         // Second pass when crossing monitors to settle mixed-DPI WM_DPICHANGED frame/size adjustments
@@ -2350,9 +2376,15 @@ internal static class WindowLayout
             foreach (int pid in pids)
             {
                 IntPtr h = WindowFocus.LargestWindowOf(pid);
-                if (h == IntPtr.Zero) h = HiddenWindows.TakeForTile(pid);
+                bool fromHidden = false;
+                if (h == IntPtr.Zero)
+                {
+                    h = HiddenWindows.Of(pid);
+                    fromHidden = h != IntPtr.Zero;
+                }
                 if (h == IntPtr.Zero || wins.Contains(h) || IsHungAppWindow(h)) continue;
                 if (append && normMode == "fixed" && _kept.ContainsKey(h)) continue;
+                if (fromHidden) HiddenWindows.TakeForTile(pid);
                 if (WindowFocus.IsIconic(h) || !IsWindowVisible(h))
                 {
                     WindowFocus.ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -2480,8 +2512,8 @@ internal static class WindowLayout
             foreach (IntPtr h in new List<IntPtr>(_kept.Keys))
             {
                 if (!IsWindow(h)) { _kept.Remove(h); _before.Remove(h); _slot.Remove(h); continue; }
-                // Never snap/flicker a tab the user is actively focused on, minimized, or maximized
-                if (h == fg || WindowFocus.IsIconic(h) || IsHungAppWindow(h) || (StyleOf(h) & WS_MAXIMIZE) != 0) continue;
+                // Never snap/flicker a tab the user is actively focused on, hidden, minimized, or maximized
+                if (h == fg || !IsWindowVisible(h) || WindowFocus.IsIconic(h) || IsHungAppWindow(h) || (StyleOf(h) & WS_MAXIMIZE) != 0) continue;
                 int[] want = _kept[h];
                 RECT win, client;
                 if (!GetWindowRect(h, out win) || !GetClientRect(h, out client)) continue;

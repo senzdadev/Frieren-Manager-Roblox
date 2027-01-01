@@ -103,8 +103,8 @@ impl NativeHelper {
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create helper dir: {e}"))?;
         let path = dir.join("FrierenNative.exe");
 
-        let need_write = match fs::metadata(&path) {
-            Ok(meta) => meta.len() != HELPER_BYTES.len() as u64,
+        let need_write = match fs::read(&path) {
+            Ok(existing) => existing.as_slice() != HELPER_BYTES,
             Err(_) => true,
         };
         if need_write {

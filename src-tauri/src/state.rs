@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::Local;
@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::helper::NativeHelper;
 use crate::sysstats::CpuGpuSampler;
 
-pub const APP_VERSION: &str = "1.0.4";
+pub const APP_VERSION: &str = "1.0.5";
 pub const APP_NAME: &str = "Frieren Manager";
 const MAX_LOGS: usize = 1000;
 
@@ -490,6 +490,10 @@ pub struct AppState {
     pub active_login_label: Mutex<Option<String>>,
     pub last_launched_fps: Mutex<Option<(bool, u32)>>,
     pub launch_mutex: tokio::sync::Mutex<()>,
+    pub batch_launch_gen: AtomicU64,
+    pub last_kill_all_ts: AtomicI64,
+    pub relaunch_semaphore: Arc<tokio::sync::Semaphore>,
+    pub recent_incident_ts: Mutex<Vec<i64>>,
 }
 
 impl AppState {
@@ -526,7 +530,21 @@ impl AppState {
             active_login_label: Mutex::new(None),
             last_launched_fps: Mutex::new(None),
             launch_mutex: tokio::sync::Mutex::new(()),
+            batch_launch_gen: AtomicU64::new(0),
+            last_kill_all_ts: AtomicI64::new(0),
+            relaunch_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+            recent_incident_ts: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn bump_batch_generation(&self) -> u64 {
+        self.batch_launch_gen
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    pub fn batch_generation(&self) -> u64 {
+        self.batch_launch_gen.load(Ordering::SeqCst)
     }
 
     pub fn bump_account_generation(&self, account_id: &str) -> u64 {

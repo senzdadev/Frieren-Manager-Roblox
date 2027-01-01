@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,7 +66,7 @@ pub fn restore_perf_snapshot(
         settings.graphics_level = snap.graphics_level.clamp(1, 21);
         settings.master_volume = snap.master_volume.min(100);
         settings.default_window_mode = normalize_window_mode(&snap.default_window_mode).to_string();
-        settings.eco_target_ram_mb = snap.eco_target_ram_mb.clamp(40, 1024);
+        settings.eco_target_ram_mb = snap.eco_target_ram_mb.clamp(120, 1024);
         settings.eco_ram_trim_sec = snap.eco_ram_trim_sec.clamp(3, 300);
         settings.auto_ram_trim = snap.auto_ram_trim;
         settings.background_cpu_mode = snap.background_cpu_mode;
@@ -101,30 +101,34 @@ pub fn restore_perf_snapshot(
     settings.headless_mode = false;
 }
 
-pub const RAM_LOCK_BOOT_GRACE_SEC: i64 = 35;
+pub const RAM_LOCK_BOOT_GRACE_SEC: i64 = 45;
 pub const RAM_LOCK_MAX_MB: u32 = 400;
 
 /// Pure RAM ceiling precedence helper:
-/// 1. Headless Mode -> ecoTargetRamMb (40..=400 MB) on all tabs
-/// 2. Hard RAM Lock -> 2-stage ceiling on ALL tabs including FG:
-///    - First 35s boot/map-load window: locked at 400 MB max (prevents 1GB+ spikes & avoids load thrashing)
-///    - Steady in-game (>=35s): locked strictly at ramLockMb (200..=400 MB, or tighter per-account limit)
-/// 3. Per-account limit on background tabs (80..=400 MB)
-/// 4. EcoQoS / Anti-Overload on background tabs -> ecoTargetRamMb (40..=400 MB)
+/// 0. Boot Grace FIRST for ALL modes (`0 <= uptime < 45s`):
+///    - RAM Lock or Headless 2.0: 400 MB safe boot roof (prevents 2+ GB boot spikes without choking join)
+///    - Normal / EcoQoS: `None`
+/// 1. Headless 2.0 (>=45s) -> ecoTargetRamMb clamped `120..=400 MB` on all tabs
+/// 2. RAM Lock (>=45s) -> `ramLockMb` (`200..=400 MB`, or tighter per-account limit) on ALL tabs
+/// 3. Per-account limit on background tabs (`80..=400 MB`)
+/// 4. EcoQoS / Anti-Overload on background tabs -> ecoTargetRamMb (`120..=400 MB`)
 pub fn effective_ram_cap_mb(
     settings: &AppSettings,
     per_account_limit: Option<u32>,
     is_fg: bool,
     uptime_sec: i64,
 ) -> Option<u32> {
+    if uptime_sec >= 0 && uptime_sec < RAM_LOCK_BOOT_GRACE_SEC {
+        if settings.ram_lock_enabled || settings.headless_mode {
+            return Some(RAM_LOCK_MAX_MB);
+        }
+        return None;
+    }
     if settings.headless_mode {
-        return Some(settings.eco_target_ram_mb.clamp(40, RAM_LOCK_MAX_MB));
+        return Some(settings.eco_target_ram_mb.clamp(120, RAM_LOCK_MAX_MB));
     }
     if settings.ram_lock_enabled {
         let steady = settings.ram_lock_mb.clamp(200, RAM_LOCK_MAX_MB);
-        if uptime_sec >= 0 && uptime_sec < RAM_LOCK_BOOT_GRACE_SEC {
-            return Some(RAM_LOCK_MAX_MB);
-        }
         return match per_account_limit {
             Some(l) if l > 0 => Some(l.clamp(80, RAM_LOCK_MAX_MB).min(steady)),
             _ => Some(steady),
@@ -137,7 +141,7 @@ pub fn effective_ram_cap_mb(
             }
         }
         if (settings.anti_overload_mode || settings.efficiency_mode) && !settings.equal_tab_mode {
-            return Some(settings.eco_target_ram_mb.clamp(40, RAM_LOCK_MAX_MB));
+            return Some(settings.eco_target_ram_mb.clamp(120, RAM_LOCK_MAX_MB));
         }
     }
     None
@@ -215,23 +219,25 @@ pub struct InstanceSchedule {
     pub cpu_cap_percent: u32,
 }
 
-/// Computes an equal per-tab Job CPU hard cap for visible tabs in Equal Multi-Tab Mode
-/// so every visible tab gets the exact same fair CPU share (max ~80% total across all tabs,
-/// min 12% per tab) without any single focused tab starving the others.
+/// Computes an equal per-tab Job CPU hard cap so every tab gets a fair CPU share
+/// (max ~85% total across all tabs, min 8% per tab) without oversubscribing or starving
+/// RakNet heartbeats under high tab concurrency.
 pub fn compute_equal_tab_cpu_cap(visible_count: usize, bg_cpu_cap_percent: u32) -> u32 {
     if bg_cpu_cap_percent == 0 || visible_count <= 1 {
         return 0;
     }
-    let fair_share = (80u32 / visible_count as u32).clamp(12, 60);
-    bg_cpu_cap_percent.clamp(10, 80).min(fair_share)
+    let fair_share = (85u32 / visible_count as u32).clamp(8, 60);
+    bg_cpu_cap_percent.clamp(8, 80).min(fair_share)
 }
 
 /// Pure scheduling decision per instance:
-/// 1. Hidden/Minimized tabs -> full EcoQoS + E-Core/BG affinity + bgCpuCapPercent (nobody watches them).
-/// 2. Visible tabs with `equal_tab_mode` ON -> identical priority (`below_normal`), `EcoQoS OFF`
-///    (prevents 15.6ms timer jitter & E-core clock throttling), shared P+E cores (reserving Core 0/1
-///    for Windows), and equal fair-share Job CPU cap across ALL visible tabs including foreground.
-/// 3. Classic asymmetric mode -> Foreground gets `normal` + all cores + uncapped; BG gets EcoQoS/E-core.
+/// 0. Boot Grace (<45s) -> always `normal`, `eco_qos=false`, `full_mask`, uncapped so shaders & RakNet finish cleanly.
+/// 1. Hidden/Minimized tabs -> EcoQoS/E-core throttling, guarded by E-core overflow (`bg_count > e_core_count.max(2)`)
+///    and high-tab RakNet heartbeat protection (`bg_count >= 6` -> `below_normal`, `eco_qos=false`, fair Job CPU cap).
+/// 2. Visible tabs with `equal_tab_mode` ON -> identical priority (`below_normal`), `EcoQoS OFF`,
+///    shared P+E cores (reserving Core 0/1 for Windows), and equal fair-share Job CPU cap.
+/// 3. Classic asymmetric mode -> Foreground gets `normal` + all cores + uncapped; BG gets guarded throttling.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_instance_scheduling(
     settings: &AppSettings,
     is_fg: bool,
@@ -239,10 +245,23 @@ pub fn plan_instance_scheduling(
     minimized: bool,
     uptime: i64,
     visible_count: usize,
+    bg_count: usize,
+    e_core_count: usize,
     full_mask: usize,
     shared_mask: Option<usize>,
     bg_mask: Option<usize>,
 ) -> InstanceSchedule {
+    // 0. Boot Grace Protection: never starve a booting tab during shader compile / RakNet handshake
+    if uptime < RAM_LOCK_BOOT_GRACE_SEC {
+        return InstanceSchedule {
+            os_priority: "normal",
+            display_label: "normal",
+            eco_qos: false,
+            affinity_mask: Some(full_mask),
+            cpu_cap_percent: 0,
+        };
+    }
+
     let bg_mode: &'static str = if settings.anti_overload_mode || settings.efficiency_mode {
         "efficiency"
     } else {
@@ -258,20 +277,63 @@ pub fn plan_instance_scheduling(
         if uptime < RAM_LOCK_BOOT_GRACE_SEC || pct == 0 {
             0
         } else {
-            pct.clamp(10, 80)
+            pct.clamp(8, 80)
         }
     };
 
-    // 1. Minimized or Hidden tabs always use power-saving EcoQoS / E-core throttling
+    // Multi-Tab E-Core Overflow Guard: never cram > e_core_count.max(2) tabs onto E-cores alone
+    let effective_bg_mask = if bg_count > e_core_count.max(2) {
+        shared_mask.or(Some(full_mask))
+    } else {
+        bg_mask
+    };
+
+    // High-Tab RakNet Heartbeat Protection: at >= 6 bg tabs, never drop active tabs to IDLE/EcoQoS
+    let high_concurrency = bg_count >= 6;
+    let effective_bg_prio: &'static str =
+        if high_concurrency && matches!(bg_mode, "efficiency" | "idle") {
+            "below_normal"
+        } else {
+            bg_mode
+        };
+    let effective_bg_display: &'static str =
+        if high_concurrency && matches!(bg_mode, "efficiency" | "idle") {
+            "balanced"
+        } else {
+            bg_mode
+        };
+    let effective_bg_eco = !high_concurrency && bg_eco;
+    let effective_bg_cap = if high_concurrency {
+        cap_after_boot(compute_equal_tab_cpu_cap(
+            bg_count,
+            settings.bg_cpu_cap_percent,
+        ))
+    } else {
+        cap_after_boot(settings.bg_cpu_cap_percent)
+    };
+
+    // 1. Minimized or Hidden tabs (including Headless 2.0) use guarded power-saving throttling
     if hidden || minimized {
         let active_throttle =
             settings.adaptive_cpu || settings.anti_overload_mode || settings.efficiency_mode;
         return InstanceSchedule {
-            os_priority: if active_throttle { bg_mode } else { "normal" },
-            display_label: if active_throttle { bg_mode } else { "normal" },
-            eco_qos: active_throttle && bg_eco,
-            affinity_mask: if active_throttle { bg_mask } else { Some(full_mask) },
-            cpu_cap_percent: cap_after_boot(settings.bg_cpu_cap_percent),
+            os_priority: if active_throttle {
+                effective_bg_prio
+            } else {
+                "normal"
+            },
+            display_label: if active_throttle {
+                effective_bg_display
+            } else {
+                "normal"
+            },
+            eco_qos: active_throttle && effective_bg_eco,
+            affinity_mask: if active_throttle {
+                effective_bg_mask
+            } else {
+                Some(full_mask)
+            },
+            cpu_cap_percent: effective_bg_cap,
         };
     }
 
@@ -305,7 +367,7 @@ pub fn plan_instance_scheduling(
             display_label: "normal",
             eco_qos: false,
             affinity_mask: Some(full_mask),
-            cpu_cap_percent: if is_fg { 0 } else { cap_after_boot(settings.bg_cpu_cap_percent) },
+            cpu_cap_percent: if is_fg { 0 } else { effective_bg_cap },
         };
     }
     if is_fg {
@@ -318,11 +380,11 @@ pub fn plan_instance_scheduling(
         }
     } else {
         InstanceSchedule {
-            os_priority: bg_mode,
-            display_label: bg_mode,
-            eco_qos: bg_eco,
-            affinity_mask: bg_mask,
-            cpu_cap_percent: cap_after_boot(settings.bg_cpu_cap_percent),
+            os_priority: effective_bg_prio,
+            display_label: effective_bg_display,
+            eco_qos: effective_bg_eco,
+            affinity_mask: effective_bg_mask,
+            cpu_cap_percent: effective_bg_cap,
         }
     }
 }
@@ -332,8 +394,10 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         let cores = sysstats::logical_cpu_count();
         let full_mask = sysstats::full_affinity_mask(cores);
+        let e_core_count = sysstats::e_core_count();
         let mut last_active_ts: HashMap<u32, i64> = HashMap::new();
         let mut prev_minimized: HashMap<u32, bool> = HashMap::new();
+        let mut headless_settled: HashSet<u32> = HashSet::new();
 
         loop {
             interval.tick().await;
@@ -349,12 +413,16 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
             sysstats::prune_working_set_cache(&live_pids);
             last_active_ts.retain(|p, _| live_pids.contains(p));
             prev_minimized.retain(|p, _| live_pids.contains(p));
+            headless_settled.retain(|p| live_pids.contains(p));
 
             if instances_snapshot.is_empty() {
                 continue;
             }
 
             let settings = state.settings.read().clone();
+            if !settings.headless_mode {
+                headless_settled.clear();
+            }
             let fg_pid = if state.helper.is_ready() {
                 state.helper.fgpid().await.unwrap_or(0)
             } else {
@@ -371,6 +439,10 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
             let visible_count = instances_snapshot
                 .iter()
                 .filter(|(_, _, hidden, minimized, _)| !*hidden && !*minimized)
+                .count();
+            let bg_count = instances_snapshot
+                .iter()
+                .filter(|(_, pid, hidden, _, _)| !(fg_pid != 0 && fg_pid == *pid && !*hidden))
                 .count();
 
             let now = chrono::Utc::now().timestamp();
@@ -399,6 +471,8 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
                     minimized,
                     uptime,
                     visible_count,
+                    bg_count,
+                    e_core_count,
                     full_mask,
                     shared_mask,
                     bg_mask,
@@ -419,14 +493,44 @@ pub fn spawn_performance_governor(state: Arc<AppState>) {
                     state.push_log("SYSTEM", "warn", err, format!("pid={pid}"));
                 }
 
-                // Background GPU Saver: auto-minimize idle unfocused windows after autoMinimizeBgSec
-                if auto_min_sec > 0
+                // Headless 2.0: after 45s boot grace, shrink to 240x160 + minimize.
+                // On initial settle, minimize even if Windows auto-focused the newly spawned window;
+                // once settled, respect user focus (!is_fg) if they manually restore a tab to inspect it.
+                let first_headless_settle = !headless_settled.contains(&pid);
+                if settings.headless_mode
+                    && (first_headless_settle || !is_fg)
+                    && !hidden
+                    && !minimized
+                    && uptime >= RAM_LOCK_BOOT_GRACE_SEC
+                    && state.helper.is_ready()
+                {
+                    let _ = state
+                        .helper
+                        .window_action(pid, "small", Some(240), Some(160))
+                        .await;
+                    if state
+                        .helper
+                        .window_action(pid, "min", None, None)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        if let Some(inst) = state.instances.write().get_mut(&aid) {
+                            inst.minimized = true;
+                            inst.hidden = false;
+                            inst.is_foreground = false;
+                        }
+                        prev_minimized.insert(pid, true);
+                        headless_settled.insert(pid);
+                        structural_changed = true;
+                    }
+                } else if auto_min_sec > 0
                     && !is_fg
                     && !hidden
                     && !minimized
                     && uptime >= RAM_LOCK_BOOT_GRACE_SEC
                     && state.helper.is_ready()
                 {
+                    // Background GPU Saver: auto-minimize idle unfocused windows after autoMinimizeBgSec
                     let idle = now - last_active_ts.get(&pid).copied().unwrap_or(now);
                     if idle >= auto_min_sec
                         && state
@@ -472,8 +576,8 @@ pub async fn set_anti_overload_mode(
     let restored_fflags;
     let next_settings = {
         let mut s = state.settings.write();
-        farm_fps = s.farm_fps_cap.clamp(5, 120);
-        target_ram_mb = s.eco_target_ram_mb.clamp(40, 1024);
+        farm_fps = s.farm_fps_cap.clamp(8, 120);
+        target_ram_mb = s.eco_target_ram_mb.clamp(120, 1024);
 
         if enabled {
             if s.perf_mode_snapshot.is_none() {
@@ -520,34 +624,76 @@ pub async fn set_anti_overload_mode(
         flags.remove("FFlagDebugGraphicsPreferVulkan");
         let _ = mixer::write_fflags_map(&custom_path, &flags);
         let _ = mixer::apply_graphics_xml(false, 1);
+        *state.last_launched_fps.lock() = Some((false, farm_fps));
         let _ = mixer::apply_fps_xml_and_fflags(false, farm_fps, &custom_path);
 
         if state.helper.is_ready() {
             let _ = state.helper.set_volume(0).await;
         }
 
-        // Immediately engage Windows 11 Efficiency Mode (EcoQoS) & working-set trim on background tabs
+        // Immediately engage guarded CPU throttling & soft working-set trim on settled background tabs
         let cores = sysstats::logical_cpu_count();
-        let bg_mask = sysstats::compute_background_affinity_mask(cores, true);
-        let running: Vec<(String, u32, bool)> = state
+        let full_mask = sysstats::full_affinity_mask(cores);
+        let e_core_count = sysstats::e_core_count();
+        let shared_mask = sysstats::compute_background_affinity_mask(cores, true);
+        let bg_mask = if next_settings.prefer_e_cores_bg {
+            sysstats::e_core_affinity_mask().or(shared_mask)
+        } else {
+            shared_mask
+        };
+        let running: Vec<(String, u32, bool, bool, bool, i64)> = state
             .instances
             .read()
             .values()
-            .map(|i| (i.account_id.clone(), i.pid, i.is_foreground))
+            .map(|i| {
+                (
+                    i.account_id.clone(),
+                    i.pid,
+                    i.is_foreground,
+                    i.hidden,
+                    i.minimized,
+                    i.started_at,
+                )
+            })
             .collect();
+        let now = chrono::Utc::now().timestamp();
+        let visible_count = running
+            .iter()
+            .filter(|(_, _, _, hidden, minimized, _)| !*hidden && !*minimized)
+            .count();
+        let bg_count = running
+            .iter()
+            .filter(|(_, _, is_fg, _, _, _)| !*is_fg)
+            .count();
         let mut trimmed = 0usize;
-        for (aid, pid, is_fg) in running {
+        for (aid, pid, is_fg, hidden, minimized, started_at) in running {
             if !is_fg {
-                let _ = sysstats::set_process_priority(pid, "efficiency");
-                let _ = sysstats::set_process_efficiency_mode(pid, true);
-                if let Some(mask) = bg_mask {
+                let uptime = (now - started_at).max(0);
+                let sched = plan_instance_scheduling(
+                    &next_settings,
+                    false,
+                    hidden,
+                    minimized,
+                    uptime,
+                    visible_count,
+                    bg_count,
+                    e_core_count,
+                    full_mask,
+                    shared_mask,
+                    bg_mask,
+                );
+                let _ = sysstats::set_process_priority(pid, sched.os_priority);
+                let _ = sysstats::set_process_efficiency_mode(pid, sched.eco_qos);
+                if let Some(mask) = sched.affinity_mask {
                     let _ = sysstats::set_process_affinity(pid, mask);
                 }
-                if sysstats::trim_and_cap_working_set(pid, Some(target_ram_mb)) {
+                if uptime >= RAM_LOCK_BOOT_GRACE_SEC
+                    && sysstats::trim_and_cap_working_set(pid, Some(target_ram_mb))
+                {
                     trimmed += 1;
                 }
                 if let Some(inst) = state.instances.write().get_mut(&aid) {
-                    inst.cpu_priority = "efficiency".to_string();
+                    inst.cpu_priority = sched.display_label.to_string();
                 }
             }
         }
@@ -610,6 +756,8 @@ pub async fn set_anti_overload_mode(
             let _ = mixer::write_fflags_map(&custom_path, &fflags);
         }
         let _ = mixer::apply_graphics_xml(next_settings.graphics_auto, next_settings.graphics_level);
+        *state.last_launched_fps.lock() =
+            Some((next_settings.fps_unlimited, next_settings.fps_cap));
         let _ = mixer::apply_fps_xml_and_fflags(
             next_settings.fps_unlimited,
             next_settings.fps_cap,
@@ -654,18 +802,17 @@ pub async fn set_headless_mode(
             s.headless_mode = true;
             s.equal_tab_mode = false;
             s.anti_overload_mode = true;
-            s.equal_tab_mode = false;
             s.efficiency_mode = true;
             s.adaptive_cpu = true;
             s.background_cpu_mode = "efficiency".to_string();
             s.cpu_affinity_reserve_cores = true;
             s.auto_ram_trim = true;
-            s.default_window_mode = "hide".to_string();
-            s.eco_target_ram_mb = 80;
-            s.eco_ram_trim_sec = 4;
-            s.farm_fps_cap = 5;
+            s.default_window_mode = "min".to_string();
+            s.eco_target_ram_mb = 160;
+            s.eco_ram_trim_sec = 30;
+            s.farm_fps_cap = 12;
             s.fps_unlimited = false;
-            s.fps_cap = 5;
+            s.fps_cap = 12;
             s.fps_lock_guard = true;
             s.graphics_auto = false;
             s.graphics_level = 1;
@@ -694,55 +841,88 @@ pub async fn set_headless_mode(
         flags.insert("DFFlagDisableDPIScale".into(), Value::from(true));
         flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::from(true));
         flags.remove("FFlagDebugGraphicsPreferVulkan");
-        flags.insert("DFFlagDebugPauseVoxelizer".into(), Value::from(true));
+        // Never set DFFlagDebugPauseVoxelizer — it stalls Blox Fruits map streaming
+        flags.remove("DFFlagDebugPauseVoxelizer");
         flags.insert("FFlagRenderNoLowVRAMWarning".into(), Value::from(true));
         let _ = mixer::write_fflags_map(&custom_path, &flags);
         let _ = mixer::apply_graphics_xml(false, 1);
-        let _ = mixer::apply_fps_xml_and_fflags(false, 5, &custom_path);
+        *state.last_launched_fps.lock() = Some((false, 12));
+        let _ = mixer::apply_fps_xml_and_fflags(false, 12, &custom_path);
 
         if state.helper.is_ready() {
             let _ = state.helper.set_volume(0).await;
         }
 
         let cores = sysstats::logical_cpu_count();
-        let bg_mask = sysstats::compute_background_affinity_mask(cores, true);
-        let running: Vec<(String, u32)> = state
+        let full_mask = sysstats::full_affinity_mask(cores);
+        let e_core_count = sysstats::e_core_count();
+        let shared_mask = sysstats::compute_background_affinity_mask(cores, true);
+        let bg_mask = if next_settings.prefer_e_cores_bg {
+            sysstats::e_core_affinity_mask().or(shared_mask)
+        } else {
+            shared_mask
+        };
+        let running: Vec<(String, u32, i64)> = state
             .instances
             .read()
             .values()
-            .map(|i| (i.account_id.clone(), i.pid))
+            .map(|i| (i.account_id.clone(), i.pid, i.started_at))
             .collect();
+        let now = chrono::Utc::now().timestamp();
+        let bg_count = running.len();
 
-        let mut hidden_count = 0usize;
-        for (aid, pid) in running {
+        let mut minimized_count = 0usize;
+        for (aid, pid, started_at) in running {
+            let uptime = (now - started_at).max(0);
             if state.helper.is_ready() {
+                let _ = state
+                    .helper
+                    .window_action(pid, "small", Some(240), Some(160))
+                    .await;
                 if state
                     .helper
-                    .window_action(pid, "hide", None, None)
+                    .window_action(pid, "min", None, None)
                     .await
                     .unwrap_or(false)
                 {
-                    hidden_count += 1;
+                    minimized_count += 1;
                 }
             }
-            let _ = sysstats::set_process_priority(pid, "efficiency");
-            let _ = sysstats::set_process_efficiency_mode(pid, true);
-            if let Some(mask) = bg_mask {
+            let sched = plan_instance_scheduling(
+                &next_settings,
+                false,
+                false,
+                true,
+                uptime,
+                0,
+                bg_count,
+                e_core_count,
+                full_mask,
+                shared_mask,
+                bg_mask,
+            );
+            let _ = sysstats::set_process_priority(pid, sched.os_priority);
+            let _ = sysstats::set_process_efficiency_mode(pid, sched.eco_qos);
+            if let Some(mask) = sched.affinity_mask {
                 let _ = sysstats::set_process_affinity(pid, mask);
             }
-            let _ = sysstats::trim_and_cap_working_set(pid, Some(80));
+            if uptime >= RAM_LOCK_BOOT_GRACE_SEC {
+                let _ = sysstats::trim_and_cap_working_set(pid, Some(160));
+            }
             if let Some(inst) = state.instances.write().get_mut(&aid) {
-                inst.hidden = true;
+                inst.hidden = false;
                 inst.minimized = true;
                 inst.is_foreground = false;
-                inst.cpu_priority = "efficiency".to_string();
+                inst.cpu_priority = sched.display_label.to_string();
             }
         }
         state.emit_instances();
         state.push_log(
             "SYSTEM",
             "info",
-            format!("Headless Mode (<100MB) ENABLED (FPS=5, SoftRAM=80MB/4s, hidden={hidden_count})"),
+            format!(
+                "Headless 2.0 ENABLED (FPS=12, SoftRAM=160MB/30s, minimized={minimized_count})"
+            ),
             "",
         );
     } else {
@@ -794,6 +974,8 @@ pub async fn set_headless_mode(
             let _ = mixer::write_fflags_map(&custom_path, &fflags);
         }
         let _ = mixer::apply_graphics_xml(next_settings.graphics_auto, next_settings.graphics_level);
+        *state.last_launched_fps.lock() =
+            Some((next_settings.fps_unlimited, next_settings.fps_cap));
         let _ = mixer::apply_fps_xml_and_fflags(
             next_settings.fps_unlimited,
             next_settings.fps_cap,
@@ -835,39 +1017,62 @@ mod tests {
         assert_eq!(effective_ram_cap_mb(&s, None, true, 60), None);
         assert_eq!(effective_ram_cap_mb(&s, None, false, 60), None);
 
-        // EcoQoS only caps background tabs when equal_tab_mode is OFF
+        // EcoQoS only caps background tabs after 45s boot grace when equal_tab_mode is OFF
         s.equal_tab_mode = false;
         s.efficiency_mode = true;
         s.eco_target_ram_mb = 185;
         assert_eq!(effective_ram_cap_mb(&s, None, true, 60), None);
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 10), None);
         assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(185));
+        // EcoQoS enforces 120 MB safe floor
+        s.eco_target_ram_mb = 80;
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(120));
+        s.eco_target_ram_mb = 185;
 
         // When equal_tab_mode is ON (and RAM lock / Anti-Overload OFF), BG is not asymmetrically trimmed
         s.equal_tab_mode = true;
         assert_eq!(effective_ram_cap_mb(&s, None, false, 60), None);
         s.equal_tab_mode = false;
 
-        // Per-account limit on BG overrides EcoQoS
+        // Per-account limit on BG overrides EcoQoS after boot grace
         assert_eq!(effective_ram_cap_mb(&s, Some(150), false, 60), Some(150));
 
-        // Hard RAM Lock: 400 MB during first 35s boot, then clamped 200..=400 on BOTH FG and BG
+        // RAM Lock: 400 MB during first 45s boot, then clamped 200..=400 on BOTH FG and BG
         s.ram_lock_enabled = true;
         s.ram_lock_mb = 120; // below 200 -> clamped to 200 in steady state
         assert_eq!(effective_ram_cap_mb(&s, None, true, 10), Some(400));
-        assert_eq!(effective_ram_cap_mb(&s, None, false, 34), Some(400));
-        assert_eq!(effective_ram_cap_mb(&s, None, true, 35), Some(200));
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 44), Some(400));
+        assert_eq!(effective_ram_cap_mb(&s, None, true, 45), Some(200));
         assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(200));
 
         s.ram_lock_mb = 999; // above 400 -> clamped to 400
         assert_eq!(effective_ram_cap_mb(&s, None, true, 60), Some(400));
-        // Tighter per-account limit respected under hard lock after boot grace
+        // Tighter per-account limit respected under RAM lock after boot grace
         assert_eq!(effective_ram_cap_mb(&s, Some(250), true, 60), Some(250));
 
-        // Headless takes top precedence
+        // Headless 2.0: Boot grace FIRST (400 MB safe boot roof during <45s to avoid 2GB boot spikes),
+        // then eco_target_ram_mb clamped to 120..=400 MB
         s.headless_mode = true;
         s.eco_target_ram_mb = 80;
-        assert_eq!(effective_ram_cap_mb(&s, Some(250), true, 10), Some(80));
-        assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(80));
+        assert_eq!(effective_ram_cap_mb(&s, Some(250), true, 10), Some(400));
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 60), Some(120));
+    }
+
+    #[test]
+    fn headless_2_0_respects_boot_grace_and_safe_ram_floor() {
+        let mut s = AppSettings::default();
+        s.headless_mode = true;
+        s.eco_target_ram_mb = 160;
+        s.ram_lock_enabled = true;
+
+        // Booting tabs get the safe 400 MB boot roof (never choked at 80-160 MB, never allowed to spike to 2.6 GB)
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 0), Some(400));
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 44), Some(400));
+        // After 45s boot grace, applies Headless 2.0 soft 160 MB target
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 50), Some(160));
+        // Values below 120 MB are clamped to the safe 120 MB floor
+        s.eco_target_ram_mb = 60;
+        assert_eq!(effective_ram_cap_mb(&s, None, false, 50), Some(120));
     }
 
     #[test]
@@ -922,27 +1127,27 @@ mod tests {
         let shared_mask = Some(0xFFFCusize); // 10 P-core threads + 4 E-cores (Core 0/1 reserved)
         let e_core_mask = Some(0xF000usize); // 4 E-cores only
 
-        // 5 visible tabs: FG and BG MUST receive identical priority, EcoQoS=false, shared P+E mask & equal 16% cap
-        let fg = plan_instance_scheduling(&s, true, false, false, 60, 5, full_mask, shared_mask, e_core_mask);
-        let bg = plan_instance_scheduling(&s, false, false, false, 60, 5, full_mask, shared_mask, e_core_mask);
+        // 5 visible tabs: FG and BG MUST receive identical priority, EcoQoS=false, shared P+E mask & equal 17% cap
+        let fg = plan_instance_scheduling(&s, true, false, false, 60, 5, 4, 4, full_mask, shared_mask, e_core_mask);
+        let bg = plan_instance_scheduling(&s, false, false, false, 60, 5, 4, 4, full_mask, shared_mask, e_core_mask);
         assert_eq!(fg, bg);
         assert_eq!(fg.os_priority, "below_normal");
         assert_eq!(fg.display_label, "balanced");
         assert!(!fg.eco_qos);
         assert_eq!(fg.affinity_mask, shared_mask);
-        assert_eq!(fg.cpu_cap_percent, 16);
+        assert_eq!(fg.cpu_cap_percent, 17);
 
-        // Minimized tab STILL drops to EcoQoS + E-cores + bgCpuCapPercent
-        let min_tab = plan_instance_scheduling(&s, false, false, true, 60, 4, full_mask, shared_mask, e_core_mask);
+        // Low-concurrency minimized tab STILL drops to EcoQoS + E-cores + bgCpuCapPercent
+        let min_tab = plan_instance_scheduling(&s, false, false, true, 60, 4, 2, 4, full_mask, shared_mask, e_core_mask);
         assert_eq!(min_tab.os_priority, "efficiency");
         assert!(min_tab.eco_qos);
         assert_eq!(min_tab.affinity_mask, e_core_mask);
         assert_eq!(min_tab.cpu_cap_percent, 50);
 
-        // Classic asymmetric mode when equal_tab_mode is OFF
+        // Classic asymmetric mode when equal_tab_mode is OFF (low bg_count <= 4 fits on 4 E-cores)
         s.equal_tab_mode = false;
-        let fg_classic = plan_instance_scheduling(&s, true, false, false, 60, 5, full_mask, shared_mask, e_core_mask);
-        let bg_classic = plan_instance_scheduling(&s, false, false, false, 60, 5, full_mask, shared_mask, e_core_mask);
+        let fg_classic = plan_instance_scheduling(&s, true, false, false, 60, 5, 4, 4, full_mask, shared_mask, e_core_mask);
+        let bg_classic = plan_instance_scheduling(&s, false, false, false, 60, 5, 4, 4, full_mask, shared_mask, e_core_mask);
         assert_eq!(fg_classic.os_priority, "normal");
         assert!(!fg_classic.eco_qos);
         assert_eq!(fg_classic.cpu_cap_percent, 0);
@@ -951,12 +1156,69 @@ mod tests {
         assert_eq!(bg_classic.affinity_mask, e_core_mask);
         assert_eq!(bg_classic.cpu_cap_percent, 50);
 
-        // Equal cap helper edge cases
+        // Equal cap helper edge cases (85 / count clamped to 8..=60)
         assert_eq!(compute_equal_tab_cpu_cap(1, 50), 0);
         assert_eq!(compute_equal_tab_cpu_cap(5, 0), 0);
-        assert_eq!(compute_equal_tab_cpu_cap(4, 50), 20);
-        assert_eq!(compute_equal_tab_cpu_cap(5, 50), 16);
+        assert_eq!(compute_equal_tab_cpu_cap(4, 50), 21);
+        assert_eq!(compute_equal_tab_cpu_cap(5, 50), 17);
         assert_eq!(compute_equal_tab_cpu_cap(5, 15), 15);
-        assert_eq!(compute_equal_tab_cpu_cap(8, 50), 12);
+        assert_eq!(compute_equal_tab_cpu_cap(8, 50), 10);
+        assert_eq!(compute_equal_tab_cpu_cap(12, 50), 8);
+        assert_eq!(compute_equal_tab_cpu_cap(13, 50), 8);
+    }
+
+    #[test]
+    fn thirteen_tab_scheduling_prevents_ecore_starvation_and_idle_priority() {
+        let mut s = AppSettings::default();
+        s.equal_tab_mode = false;
+        s.efficiency_mode = true;
+        s.prefer_e_cores_bg = true;
+        s.bg_cpu_cap_percent = 15;
+
+        let full_mask = 0xFFFFusize;
+        let shared_mask = Some(0xFFFCusize);
+        let e_core_mask = Some(0xF000usize);
+
+        // 13 tabs (bg_count=12 on 4 E-cores): MUST NOT pin to E-cores or apply IDLE/EcoQoS
+        let bg_visible = plan_instance_scheduling(&s, false, false, false, 60, 13, 12, 4, full_mask, shared_mask, e_core_mask);
+        assert_eq!(bg_visible.affinity_mask, shared_mask);
+        assert_eq!(bg_visible.os_priority, "below_normal");
+        assert_eq!(bg_visible.display_label, "balanced");
+        assert!(!bg_visible.eco_qos);
+        assert_eq!(bg_visible.cpu_cap_percent, 8);
+
+        // Minimized Headless 2.0 tab under 13-tab load gets the exact same RakNet protection
+        s.headless_mode = true;
+        let bg_headless = plan_instance_scheduling(&s, false, false, true, 60, 0, 12, 4, full_mask, shared_mask, e_core_mask);
+        assert_eq!(bg_headless.affinity_mask, shared_mask);
+        assert_eq!(bg_headless.os_priority, "below_normal");
+        assert_eq!(bg_headless.display_label, "balanced");
+        assert!(!bg_headless.eco_qos);
+        assert_eq!(bg_headless.cpu_cap_percent, 8);
+
+        // E-core overflow guard triggers as soon as bg_count > e_core_count.max(2) (5 > 4)
+        let overflow_5 = plan_instance_scheduling(&s, false, false, false, 60, 6, 5, 4, full_mask, shared_mask, e_core_mask);
+        assert_eq!(overflow_5.affinity_mask, shared_mask);
+    }
+
+    #[test]
+    fn booting_tab_gets_full_priority_and_no_throttling_during_grace_window() {
+        let mut s = AppSettings::default();
+        s.headless_mode = true;
+        s.efficiency_mode = true;
+        s.anti_overload_mode = true;
+        s.prefer_e_cores_bg = true;
+        s.bg_cpu_cap_percent = 15;
+
+        let full_mask = 0xFFFFusize;
+        let shared_mask = Some(0xFFFCusize);
+        let e_core_mask = Some(0xF000usize);
+
+        let booting = plan_instance_scheduling(&s, false, false, true, 10, 0, 12, 4, full_mask, shared_mask, e_core_mask);
+        assert_eq!(booting.os_priority, "normal");
+        assert_eq!(booting.display_label, "normal");
+        assert!(!booting.eco_qos);
+        assert_eq!(booting.affinity_mask, Some(full_mask));
+        assert_eq!(booting.cpu_cap_percent, 0);
     }
 }

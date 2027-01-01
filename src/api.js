@@ -876,19 +876,19 @@ async function mockInvoke(cmd, args = {}) {
         mockDB.settings.backgroundCpuMode = 'efficiency';
         mockDB.settings.cpuAffinityReserveCores = true;
         mockDB.settings.autoRamTrim = true;
-        mockDB.settings.defaultWindowMode = 'hide';
-        mockDB.settings.ecoTargetRamMb = 80;
-        mockDB.settings.ecoRamTrimSec = 4;
-        mockDB.settings.farmFpsCap = 5;
+        mockDB.settings.defaultWindowMode = 'min';
+        mockDB.settings.ecoTargetRamMb = 160;
+        mockDB.settings.ecoRamTrimSec = 30;
+        mockDB.settings.farmFpsCap = 12;
         mockDB.settings.fpsUnlimited = false;
-        mockDB.settings.fpsCap = 5;
+        mockDB.settings.fpsCap = 12;
         mockDB.settings.graphicsAuto = false;
         mockDB.settings.graphicsLevel = 1;
         mockDB.settings.masterVolume = 0;
         mockDB.instances.forEach((i) => {
-          i.hidden = true;
+          i.hidden = false;
           i.minimized = true;
-          i.ramMb = Math.min(i.ramMb || 80, 78);
+          i.ramMb = Math.min(i.ramMb || 160, 158);
           i.cpuPriority = 'efficiency';
         });
       } else {
@@ -901,7 +901,7 @@ async function mockInvoke(cmd, args = {}) {
         });
       }
       emitMock('instances-updated', [...mockDB.instances]);
-      pushMockLog('SYSTEM', 'info', `Headless Mode (<100MB) ${enabled ? 'ENABLED' : 'DISABLED'}`);
+      pushMockLog('SYSTEM', 'info', `Headless 2.0 (AFK Siêu Nhẹ) ${enabled ? 'ENABLED' : 'DISABLED'}`);
       return { ...mockDB.settings };
     }
     case 'perf_set_ram_lock': {
@@ -915,7 +915,8 @@ async function mockInvoke(cmd, args = {}) {
         });
         emitMock('instances-updated', [...mockDB.instances]);
       }
-      pushMockLog('SYSTEM', 'info', `Hard RAM Lock ${enabled ? `ENABLED (<=${targetMb}MB)` : 'DISABLED'}`);
+      const mode = targetMb >= 350 ? 'hard' : 'soft';
+      pushMockLog('SYSTEM', 'info', `RAM Lock ${enabled ? `ENABLED (${mode} <=${targetMb}MB)` : 'DISABLED'}`);
       return { ...mockDB.settings };
     }
     case 'perf_clear_ram_cache': {
